@@ -26,7 +26,7 @@ codegraph serve   # MCP server over stdio
 If you need a target not listed above, build from source:
 
 ```bash
-git clone https://github.com/colbymchenry/codegraph
+git clone https://github.com/peterctwang/codegraph-rust
 cd codegraph/codegraph-rs
 cargo install --path crates/codegraph-cli
 ```

@@ -15,7 +15,7 @@ const path = require("path");
 const https = require("https");
 
 const VERSION = require("../package.json").version;
-const RELEASE_BASE = `https://github.com/colbymchenry/codegraph/releases/download/v${VERSION}`;
+const RELEASE_BASE = `https://github.com/peterctwang/codegraph-rust/releases/download/v${VERSION}`;
 
 const TARGETS = {
   "darwin-x64":   "x86_64-apple-darwin",

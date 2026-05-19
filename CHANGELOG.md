@@ -3,7 +3,7 @@
 All notable changes to the Rust rewrite of CodeGraph. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.1.0] - 2026-05-19
 
 ### Added
 
@@ -49,4 +49,4 @@ All notable changes to the Rust rewrite of CodeGraph. The format follows
 - Wire-compatible with the TypeScript reference: same `.codegraph/codegraph.db`
   schema, same MCP tool envelopes, same enum string values.
 
-[Unreleased]: https://github.com/colbymchenry/codegraph/compare/main...rust
+[0.1.0]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.1.0

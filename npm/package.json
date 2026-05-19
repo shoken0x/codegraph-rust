@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Local-first semantic code intelligence — Rust binary distributed via npm",
   "license": "MIT",
-  "repository": "https://github.com/colbymchenry/codegraph",
+  "repository": "https://github.com/peterctwang/codegraph-rust",
   "bin": {
     "codegraph": "bin/codegraph.js"
   },
