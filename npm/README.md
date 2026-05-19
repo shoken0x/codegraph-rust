@@ -13,6 +13,26 @@ codegraph index
 codegraph serve   # MCP server over stdio
 ```
 
+## Private-repo install
+
+If the upstream GitHub repo is private, set a Personal Access Token (with
+at least `repo` scope) before running `npm install`:
+
+```bash
+# bash / zsh
+export GITHUB_TOKEN=ghp_XXXXXXXXXXXX
+npm i -g @colbymchenry/codegraph
+```
+
+```powershell
+# PowerShell
+$env:GITHUB_TOKEN = "ghp_XXXXXXXXXXXX"
+npm i -g @colbymchenry/codegraph
+```
+
+`GH_TOKEN` is also accepted. The token is sent only to `github.com` /
+`api.github.com`; the S3 redirect target is fetched anonymously.
+
 ## Platforms
 
 | Platform | Triple |
