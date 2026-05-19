@@ -40,8 +40,17 @@ fn is_rust(n: &Node) -> bool {
     n.language == Language::Rust
 }
 
+/// Look for the marker on a non-comment line. Anchoring at line start
+/// (skipping leading whitespace) keeps the resolver's own source file —
+/// which describes the marker in its module docs — from self-detecting.
 fn has_actix_marker(src: &str) -> bool {
-    src.contains("actix_web::") || src.contains("use actix_web")
+    src.lines().any(|raw| {
+        let line = raw.trim_start();
+        if line.starts_with("//") || line.starts_with("/*") || line.starts_with('*') {
+            return false;
+        }
+        line.starts_with("use actix_web") || line.starts_with("use ::actix_web")
+    })
 }
 
 fn verb_to_method(verb: &str) -> &'static str {

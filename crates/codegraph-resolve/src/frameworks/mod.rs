@@ -228,6 +228,61 @@ pub(crate) fn emit_route_with_suffix(
 /// back to graph-only heuristics when the file is unreachable. See
 /// the module docs and the new framework caveats for the "index ran
 /// from project root" assumption.
+///
+/// Test fixtures regularly contain framework idioms as string
+/// literals (e.g. a unit test that seeds `use actix_web::...`).
+/// To avoid false-positive framework detection on those, paths
+/// matching [`is_test_path`] are treated as unreadable.
 pub(crate) fn read_source(path: &str) -> Option<String> {
+    if is_test_path(path) {
+        return None;
+    }
     std::fs::read_to_string(path).ok()
+}
+
+/// Heuristic predicate: does `path` look like test / fixture code?
+/// Matches:
+///   * any directory segment exactly `tests`, `test`, `spec`,
+///     `specs`, `__tests__`, `fixtures`, `testdata`, or `e2e`
+///   * filename ending in `_test.rs|go|py`, `_spec.rb`,
+///     `.test.ts|tsx|js|jsx`, `.spec.ts|tsx|js|jsx`
+///
+/// Conservative on purpose — a real `tests/` directory inside a
+/// production crate (e.g. `crates/codegraph-resolve/tests/`)
+/// should never host real framework usage. If a project organises
+/// real code under `test/`, they can fix detection by indexing
+/// from a sub-directory.
+pub(crate) fn is_test_path(path: &str) -> bool {
+    const TEST_SEGMENTS: &[&str] = &[
+        "tests",
+        "test",
+        "spec",
+        "specs",
+        "__tests__",
+        "fixtures",
+        "testdata",
+        "e2e",
+    ];
+    let normalised = path.replace('\\', "/");
+    for seg in normalised.split('/') {
+        if TEST_SEGMENTS.contains(&seg) {
+            return true;
+        }
+    }
+    const SUFFIXES: &[&str] = &[
+        "_test.rs",
+        "_test.go",
+        "_test.py",
+        "_spec.rb",
+        ".test.ts",
+        ".test.tsx",
+        ".test.js",
+        ".test.jsx",
+        ".spec.ts",
+        ".spec.tsx",
+        ".spec.js",
+        ".spec.jsx",
+    ];
+    let basename = normalised.rsplit('/').next().unwrap_or(&normalised);
+    SUFFIXES.iter().any(|s| basename.ends_with(s))
 }

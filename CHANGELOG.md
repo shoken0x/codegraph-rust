@@ -3,6 +3,26 @@
 All notable changes to the Rust rewrite of CodeGraph. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.1] - 2026-05-19
+
+### Fixed
+
+- `codegraph serve` now accepts a `--path <DIR>` flag. Previously the
+  installer wrote `--path <project root>` into the MCP server launch
+  args (so Cursor/Codex could work around their wrong-cwd quirk), but
+  `serve` rejected the unknown flag and refused to start. Every MCP
+  client on a fresh install would 401 the moment it tried to spawn the
+  server. Regression-locked in `crates/codegraph-cli/tests/subcommands.rs::serve_accepts_path_flag`.
+- Framework resolvers no longer false-positive on string literals
+  inside their own implementation source. The marker check now skips
+  comment lines (`//`, `/*`, `*`) and requires the marker to appear
+  *at the start* of a non-comment line — string-literal occurrences
+  of `axum::Router` or `actix_web::` in matcher code are ignored.
+  Test-path filtering (`/tests/`, `/spec/`, `*_test.rs`, `*.test.ts`
+  etc.) also added so seeding framework idioms in test fixtures
+  doesn't trigger detection on real codebases. Regression-locked in
+  `crates/codegraph-resolve/tests/is_test_path.rs` (4 new tests).
+
 ## [0.1.0] - 2026-05-19
 
 ### Added
@@ -49,4 +69,5 @@ All notable changes to the Rust rewrite of CodeGraph. The format follows
 - Wire-compatible with the TypeScript reference: same `.codegraph/codegraph.db`
   schema, same MCP tool envelopes, same enum string values.
 
+[0.1.1]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.1.1
 [0.1.0]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.1.0

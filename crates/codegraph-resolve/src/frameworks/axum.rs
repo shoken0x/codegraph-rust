@@ -27,12 +27,26 @@ fn route_re() -> &'static Regex {
     })
 }
 
-fn is_rust(n: &Node) -> bool {
-    n.language == Language::Rust
+/// Marker check that ignores comments + string literals (avoids
+/// self-detect from this resolver's own module docs and from the
+/// `"axum::Router"` literal inside the marker check itself).
+///
+/// Requiring the line to START with `use axum` is sufficient — real
+/// projects always have a `use axum::...;` somewhere even if they
+/// also use `axum::Router` qualified. Detection costs little; we'd
+/// rather miss a synthetic test that has no `use` than over-match.
+fn has_axum_marker(src: &str) -> bool {
+    src.lines().any(|raw| {
+        let line = raw.trim_start();
+        if line.starts_with("//") || line.starts_with("/*") || line.starts_with('*') {
+            return false;
+        }
+        line.starts_with("use axum")
+    })
 }
 
-fn has_axum_marker(src: &str) -> bool {
-    src.contains("use axum") || src.contains("axum::Router")
+fn is_rust(n: &Node) -> bool {
+    n.language == Language::Rust
 }
 
 fn verb_to_method(verb: &str) -> &'static str {
