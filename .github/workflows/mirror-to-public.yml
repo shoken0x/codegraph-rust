@@ -1,0 +1,82 @@
+name: Mirror release to public repo
+
+# When the private Release workflow publishes a new GitHub Release here,
+# clone its assets into peterctwang/codegraph-rust-public so end-users can
+# install without a token. Triggers AFTER `release.yml` finishes by
+# listening to the Release-published event.
+#
+# Requires a Personal Access Token (PAT) with `repo` scope on the public
+# repo, stored as the secret `PUBLIC_REPO_TOKEN` in this repo's
+# Actions secrets. The default GITHUB_TOKEN can't write across repos.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to mirror (e.g. v0.1.1)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    name: Mirror ${{ github.event.release.tag_name || inputs.tag }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve tag
+        id: tag
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${EVENT_TAG:-$INPUT_TAG}"
+          if [ -z "$TAG" ]; then
+            echo "no tag resolved"; exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Download private release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          gh release download "${{ steps.tag.outputs.tag }}" \
+            --repo "${{ github.repository }}" \
+            --dir dist \
+            --pattern "codegraph-*"
+          ls -la dist/
+
+      - name: Fetch release notes
+        id: notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "${{ steps.tag.outputs.tag }}" \
+            --repo "${{ github.repository }}" \
+            --json body --jq .body > notes.md || echo "Release ${{ steps.tag.outputs.tag }}" > notes.md
+          head -50 notes.md
+
+      - name: Publish to public repo
+        env:
+          GH_TOKEN: ${{ secrets.PUBLIC_REPO_TOKEN }}
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "PUBLIC_REPO_TOKEN not set — mirror skipped. Add a PAT with 'repo' scope on peterctwang/codegraph-rust-public to enable auto-mirror." >&2
+            exit 1
+          fi
+          # If a release with this tag already exists on the public repo,
+          # delete it first so this run is idempotent.
+          if gh release view "${{ steps.tag.outputs.tag }}" \
+              --repo peterctwang/codegraph-rust-public > /dev/null 2>&1; then
+            gh release delete "${{ steps.tag.outputs.tag }}" \
+              --repo peterctwang/codegraph-rust-public \
+              --yes --cleanup-tag
+          fi
+          gh release create "${{ steps.tag.outputs.tag }}" \
+            --repo peterctwang/codegraph-rust-public \
+            --title "${{ steps.tag.outputs.tag }}" \
+            --notes-file notes.md \
+            dist/codegraph-*
