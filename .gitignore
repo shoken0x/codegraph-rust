@@ -27,3 +27,8 @@ Thumbs.db
 
 # Criterion benchmark output
 /target/criterion/
+
+# Secrets — never commit
+.env
+.env.*
+!.env.example
