@@ -23,6 +23,12 @@ All notable changes to the Rust rewrite of CodeGraph. The format follows
   doesn't trigger detection on real codebases. Regression-locked in
   `crates/codegraph-resolve/tests/is_test_path.rs` (4 new tests).
 
+> ⚠️ **v0.1.0 is broken in production** — `codegraph serve` rejected the
+> `--path` flag that `codegraph install` writes into the MCP server
+> launch args, so the MCP server failed to start in Claude Code /
+> Cursor / Codex / opencode immediately on a fresh install. Upgrade
+> to 0.1.1 if you ever ran 0.1.0.
+
 ## [0.1.0] - 2026-05-19
 
 ### Added

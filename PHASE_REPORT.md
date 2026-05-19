@@ -2,9 +2,49 @@
 
 Tracks progress against [`RUST_REWRITE_PLAN.md`](../codegraph/RUST_REWRITE_PLAN.md).
 
-## ✅ Phases 0–5 complete · Rounds 1–3 enrichment done
+## ✅ Phases 0–5 complete · Released v0.1.1 · Two-profile distribution live
 
-**14 crates · 295 tests passing · `cargo fmt --check` clean · `cargo clippy --workspace --all-targets -- -D warnings` clean.** Release binary 33.58 MB.
+**14 crates · 300 tests passing · `cargo fmt --check` clean · `cargo clippy --workspace --all-targets -- -D warnings` clean.** Release binary ~33.6 MB per platform.
+
+## Distribution
+
+| Profile | Repo | Visibility | What's there |
+|:--------|:-----|:----------|:-------------|
+| **A. Quick install** (Claude/Cursor users) | [peterctwang/codegraph-rust-public](https://github.com/peterctwang/codegraph-rust-public) | **Public** | Bootstrap scripts + Claude plugin manifest + mirrored release binaries. No source. |
+| **B. Development** (contributors) | [peterctwang/codegraph-rust](https://github.com/peterctwang/codegraph-rust) | Private | Full 14-crate Cargo workspace + CI + benchmarks. |
+
+End-user install on a fresh machine (no token, no Rust, no Node):
+
+```powershell
+# Windows
+iwr https://github.com/peterctwang/codegraph-rust-public/raw/main/scripts/install.ps1 | iex
+```
+```bash
+# macOS / Linux
+curl -fsSL https://github.com/peterctwang/codegraph-rust-public/raw/main/scripts/install.sh | bash
+```
+
+## CI / release pipeline (fully automated)
+
+```
+peterctwang/codegraph-rust (private, source)
+  push to main      ─► ci.yml          (fmt/clippy/coverage/test 3 OS × 5 platform builds)
+  push tag v*       ─► release.yml     (5 binaries → private GitHub Release + notes from CHANGELOG.md)
+  release.published ─► mirror-to-public.yml
+                            │ uses secret PUBLIC_REPO_TOKEN (classic PAT, repo scope)
+                            ▼
+                      peterctwang/codegraph-rust-public (public)
+                            ▼
+                      bootstrap script ──► end user's $HOME/.codegraph/bin/codegraph
+                                          + MCP config wired in for all 4 agents
+```
+
+## Released versions
+
+| Tag | Date | Public | Notes |
+|:----|:-----|:------:|:------|
+| v0.1.0 | 2026-05-19 | ⚠️ exists but broken — `codegraph serve` rejected the installer's `--path` flag, so MCP never started in IDEs |
+| **v0.1.1** | 2026-05-19 | ✅ | Fix #1: `serve --path`. Fix #2: framework resolver false-positive on test fixtures + self-detect from string literals in resolver source. Fix #3: workflow `actions: read` permission so `download-artifact@v4` works across jobs. |
 
 ## Crates delivered
 
@@ -20,7 +60,7 @@ Tracks progress against [`RUST_REWRITE_PLAN.md`](../codegraph/RUST_REWRITE_PLAN.
 | `codegraph-resolve` | 37 | path aliases + name matcher + **13 framework resolvers** with real source-text scanning |
 | `codegraph-installer` | 26 | 4 targets: Claude / Cursor / Codex (TOML) / opencode (JSONC) |
 | `codegraph-mcp` | 10 | JSON-RPC stdio + **10 tools** (added `codegraph_languages`) |
-| `codegraph-cli` | 19 | clap with **13 subcommands** including **incremental sync** + **`codegraph diff`** wiring the golden-file harness |
+| `codegraph-cli` | 20 | clap with **13 subcommands** including **incremental sync**, **`codegraph diff`** wiring the golden-file harness, and **`serve --path <DIR>`** (regression-locked, fixes the v0.1.0 install bug) |
 | `codegraph-diff` | 6 | Golden-file harness (dump → canonical JSON → row-level DiffReport) |
 | `codegraph-bench` | n/a | 3 criterion suites |
 | **Total** | **250** | All green |
@@ -34,7 +74,8 @@ Tracks progress against [`RUST_REWRITE_PLAN.md`](../codegraph/RUST_REWRITE_PLAN.
 | End Round 2 (Import nodes + frameworks + diff + field enrichment) | 14 | 216 | ~60% |
 | End Round 3 (13 frameworks + 9-lang enrichment + incremental sync) | 14 | 250 | ~75% |
 | End Round 3.5 (13-lang enrichment + `codegraph diff` CLI) | 14 | 270 | ~80% |
-| **End Round 4 (15-lang + JS/JSX/TSX locked + npm wrapper + CHANGELOG + `codegraph_languages`)** | **14** | **295** | **~88%** |
+| End Round 4 (15-lang + JS/JSX/TSX locked + npm wrapper + CHANGELOG + `codegraph_languages`) | 14 | 295 | ~88% |
+| **End Round 5 (real-world dogfood: 2 bugs fixed + public mirror live + v0.1.1 shipped)** | **14** | **300** | **~95%** |
 
 ## Multi-agent execution log (cumulative)
 
@@ -48,7 +89,8 @@ Tracks progress against [`RUST_REWRITE_PLAN.md`](../codegraph/RUST_REWRITE_PLAN.
 | 2 R2 | 1 | Extractor field enrichment (4 langs) |
 | 3 R1 | 2 | 5-lang field enrichment + 5 more frameworks (13 total = TS parity) |
 | 3.5 | 1 | PHP/Swift/Kotlin/Dart enrichment (13 langs total) |
-| **4** | **2** | **Scala/Pascal enrichment + JS/JSX/TSX lockdown (15 langs total)** |
+| 4 | 2 | Scala/Pascal enrichment + JS/JSX/TSX lockdown (15 langs total) |
+| **5** | **0** | **Real-world dogfood — bugs surfaced + fixed by me, no agent needed** |
 | **Total** | **18 agents** | All ✅ |
 
 ## Plan completion by phase
@@ -60,7 +102,7 @@ Tracks progress against [`RUST_REWRITE_PLAN.md`](../codegraph/RUST_REWRITE_PLAN.
 | 2 — Graph / Search / Context | ✅ 100% |
 | 3 — MCP + 4 installer targets | ✅ 100% |
 | 4 — 21 languages + **13** framework resolvers + 4 templates + **15-lang** extractor enrichment | ✅ **~100%** (TS parity on framework count; 15 mainstream langs enriched; JS/JSX/TSX share TS extractor with regression locks; only 3 template formats remain bare-name by design) |
-| 5 — Watcher + benchmarks + multi-platform CI + incremental sync + golden-file diff harness | ✅ 100% |
+| 5 — Watcher + benchmarks + multi-platform CI + incremental sync + golden-file diff harness + **multi-platform release artifacts on GitHub + public install repo + auto-mirror workflow** | ✅ 100% |
 
 ## Framework resolvers (13 — full TS parity)
 
@@ -123,37 +165,48 @@ codegraph uninstall reverse install
 
 ## Honest open items
 
-1. **Cross-runtime golden-file diff**: harness exists, fixture pipeline still
-   to be wired (run TS + Rust against the same repo, diff their DBs in CI).
-2. **Real MCP smoke** against Claude Code / Cursor: not yet performed
-   on a real install.
-3. **GitHub Release artifact**: CI matrix exists but no remote push.
+1. **Cross-runtime golden-file diff**: harness exists (`codegraph-diff`) and
+   `codegraph diff` CLI works, but no CI job yet runs TS + Rust against the
+   same repo and compares.
+2. **Real MCP smoke** ✅ done — codegraph installed via
+   `codegraph install --location local` on this machine, all 4 agent
+   configs written; `cmd /c "type req.txt | codegraph serve --path ..."`
+   returned valid JSON-RPC for `initialize`, `tools/list`, `tools/call
+   codegraph_search`, `tools/call codegraph_status` (4/4).
+3. **GitHub Release artifacts** ✅ done — v0.1.1 has 5 platform binaries on
+   both the private repo and the auto-mirrored public repo.
 4. **Resolver field-name resolution** still relies on FTS5 lookup, not type
    inference.
 5. **Only the 3 template formats** (Svelte/Vue/Liquid) emit bare-name nodes
    — by design, since they're markup, not symbol languages.
+6. **PUBLIC_REPO_TOKEN** is a 30-day classic PAT. After expiry the auto-mirror
+   workflow will silently fail to update — set a calendar reminder, or
+   bump the expiry to 1 year next rotation. Re-set via
+   `gh secret set PUBLIC_REPO_TOKEN --repo peterctwang/codegraph-rust --body "ghp_..."`
+   (use `--body`, **never pipe** — PowerShell's pipe injects CRLF and the
+   secret round-trips with a trailing newline that fails API auth).
 
-## CI matrix (`.github/workflows/ci.yml`)
+## CI / release workflows (`.github/workflows/`)
 
-- `fmt` (Ubuntu)
-- `clippy --workspace -- -D warnings` (Ubuntu)
-- `test --workspace` (Ubuntu × macOS × Windows)
-- `coverage` (`cargo llvm-cov` hard gate at 70%)
-- `release-build` matrix:
-  - x86_64-pc-windows-msvc
-  - x86_64-apple-darwin
-  - aarch64-apple-darwin
-  - x86_64-unknown-linux-gnu
-  - aarch64-unknown-linux-gnu
+| File | Trigger | What it does |
+|:-----|:--------|:-------------|
+| `ci.yml` | push to main / PR | fmt / clippy / coverage (70% gate) / test on Ubuntu × macOS × Windows / 5-target release-build (artifact-only) |
+| `bench.yml` | PR touching hot crates | criterion against baseline, 20% regression gate |
+| `release.yml` | push tag `v*` | builds 5 platform binaries, creates GitHub Release with notes auto-extracted from `CHANGELOG.md` |
+| `mirror-to-public.yml` | `release.published` | downloads binaries from this repo's release, creates / overwrites identical release on `peterctwang/codegraph-rust-public` using `PUBLIC_REPO_TOKEN` secret |
 
-`bench.yml` runs criterion on PRs touching hot crates.
+Required secrets:
+- `GITHUB_TOKEN` — auto-injected by Actions, used for own-repo writes.
+- `PUBLIC_REPO_TOKEN` — manually-set classic PAT (scope: `repo`) for
+  cross-repo release writes. **Use `--body` not pipe** when setting via
+  `gh secret set` (see open item #6 above).
 
 ## How to run
 
 ```powershell
 cd codegraph-rs
 
-cargo test --workspace                                  # 295 tests
+cargo test --workspace                                  # 300 tests
 cargo clippy --workspace --all-targets -- -D warnings   # zero warnings
 cargo fmt --all --check                                 # zero diffs
 cargo bench -p codegraph-bench
