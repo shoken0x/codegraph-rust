@@ -158,6 +158,20 @@ fn uninit_removes_codegraph_dir() {
 }
 
 #[test]
+fn serve_accepts_path_flag() {
+    // Regression: `codegraph install` writes `--path <root>` into the MCP
+    // launch args. Earlier the `serve` subcommand didn't accept `--path`,
+    // so Claude Code / Cursor failed to spawn the server. Confirm the
+    // flag is accepted (we don't actually run the server — `--help` is
+    // enough to prove clap accepted it).
+    bin()
+        .args(["serve", "--help"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("--path"));
+}
+
+#[test]
 fn resolve_runs_without_error_on_empty_project() {
     let dir = init_with_one_ts_file();
     bin()

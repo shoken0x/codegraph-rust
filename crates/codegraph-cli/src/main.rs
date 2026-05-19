@@ -86,7 +86,13 @@ enum Cmd {
         snapshot: bool,
     },
     /// Run MCP server over stdio (for Claude Code / Cursor / etc).
-    Serve,
+    Serve {
+        /// Override the project root (defaults to cwd). MCP clients like
+        /// Cursor launch sub-processes with the wrong cwd, so the installer
+        /// always injects this flag.
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
     /// Install MCP config into every detected agent (or `--target` to pick).
     Install {
         #[arg(long, value_enum, default_value_t = LocationArg::Local)]
@@ -129,7 +135,7 @@ fn main() -> Result<()> {
         Cmd::Affected { target, depth } => cmd_affected(&cwd, &target, depth),
         Cmd::Resolve => cmd_resolve(&cwd),
         Cmd::Diff { other, snapshot } => cmd_diff(&cwd, &other, snapshot),
-        Cmd::Serve => cmd_serve(&cwd),
+        Cmd::Serve { path } => cmd_serve(path.as_deref().unwrap_or(&cwd)),
         Cmd::Install { location } => cmd_install(location.into()),
         Cmd::Uninstall { location } => cmd_uninstall(location.into()),
     }
