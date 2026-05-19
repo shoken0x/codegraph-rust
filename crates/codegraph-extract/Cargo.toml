@@ -1,0 +1,29 @@
+[package]
+name = "codegraph-extract"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+codegraph-core = { path = "../codegraph-core" }
+tree-sitter = "0.25"
+tree-sitter-typescript = "0.21"
+tree-sitter-python = "0.21"
+tree-sitter-rust = "0.21"
+tree-sitter-go = "0.21"
+tree-sitter-java = "0.21"
+tree-sitter-c = "0.21"
+tree-sitter-cpp = "0.22"
+tree-sitter-c-sharp = "0.21"
+tree-sitter-php = "0.22"
+tree-sitter-ruby = "0.21"
+tree-sitter-swift = "0.7"
+tree-sitter-kotlin-ng = "1.1"
+tree-sitter-dart = "0.2"
+tree-sitter-scala = "0.23"
+tree-sitter-pascal = "0.10"
+regex = "1"
+sha2 = "0.10"
+thiserror = { workspace = true }
+
+[dev-dependencies]

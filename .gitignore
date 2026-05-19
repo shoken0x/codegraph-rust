@@ -1,0 +1,29 @@
+/target
+**/*.rs.bk
+Cargo.lock.bak
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# npm shim build artefacts (binary is downloaded at install time)
+/npm/node_modules/
+/npm/bin/codegraph
+/npm/bin/codegraph.exe
+
+# Local test sandboxes
+/.codegraph/
+
+# Coverage reports
+/coverage/
+/lcov.info
+/coverage.json
+
+# Criterion benchmark output
+/target/criterion/

@@ -1,0 +1,52 @@
+# Changelog
+
+All notable changes to the Rust rewrite of CodeGraph. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+
+- Initial Rust rewrite of CodeGraph (`codegraph-rs/` workspace, 14 crates).
+- **21 indexable languages** via tree-sitter:
+  TypeScript / TSX / JavaScript / JSX / Python / Rust / Go / Java /
+  C / C++ / C# / PHP / Ruby / Swift / Kotlin / Dart / Scala / Pascal /
+  Svelte / Vue / Liquid (33 file extensions).
+- **Import node emission** for TS / Python / Rust / Go — each import
+  statement becomes its own Node so `codegraph-resolve` can wire `imports`
+  edges against real data.
+- **Field enrichment** (docstring / signature / decorators / visibility /
+  type_parameters) for **13 languages**: TS / Python / Rust / Java /
+  Go / C / C++ / C# / Ruby / PHP / Swift / Kotlin / Dart.
+- **13 framework resolvers** with real source-text scanning (full TS-reference
+  parity): Express / Django / Rails / FastAPI / Flask / Laravel / Spring /
+  Gin / Actix / Axum / ASP.NET / SvelteKit / Vapor.
+- **MCP server** over JSON-RPC 2.0 / stdio with 9 tools:
+  `codegraph_search` / `_get_node` / `_callers` / `_callees` / `_impact` /
+  `_status` / `_files` / `_resolve` / `_context`.
+- **4-target installer** (Claude Code / Cursor / Codex CLI / opencode)
+  preserving sibling MCP servers and user comments on re-install.
+- **CLI binary** with 13 subcommands including incremental sync (file-hash
+  based) and `codegraph diff` for byte-comparing against another DB.
+- **Golden-file diff harness** (`codegraph-diff` crate) — canonical JSON
+  snapshot + row-level DiffReport, used by CI to catch wire drift vs the
+  TS reference.
+- **File watcher** (`codegraph-sync` crate) with debounce + ignore patterns
+  built on `notify` (cross-platform: FSEvents / inotify / RDCW).
+- **Criterion benchmarks** (`codegraph-bench`): parse / db / graph hotspots.
+- **CI matrix**: fmt / clippy / test (Ubuntu × macOS × Windows) / coverage
+  gate at 70% / release-build for 5 platform triples.
+- **npm shim** (`npm/`) — postinstall downloads matching native binary;
+  `npx @colbymchenry/codegraph` works identically to the Rust CLI.
+
+### Technical
+
+- 270+ tests, all green.
+- `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings`
+  clean across the entire workspace.
+- Release binary: 32.6 MB (statically-linked SQLite, 21 tree-sitter
+  grammars).
+- Wire-compatible with the TypeScript reference: same `.codegraph/codegraph.db`
+  schema, same MCP tool envelopes, same enum string values.
+
+[Unreleased]: https://github.com/colbymchenry/codegraph/compare/main...rust

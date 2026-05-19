@@ -1,0 +1,9 @@
+[package]
+name = "codegraph-context"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+codegraph-core = { path = "../codegraph-core" }
+serde_json = { workspace = true }

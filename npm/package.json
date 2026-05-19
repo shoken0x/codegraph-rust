@@ -1,0 +1,31 @@
+{
+  "name": "@colbymchenry/codegraph",
+  "version": "0.1.0",
+  "description": "Local-first semantic code intelligence — Rust binary distributed via npm",
+  "license": "MIT",
+  "repository": "https://github.com/colbymchenry/codegraph",
+  "bin": {
+    "codegraph": "bin/codegraph.js"
+  },
+  "scripts": {
+    "postinstall": "node scripts/install-binary.js",
+    "test": "node scripts/install-binary.js --check"
+  },
+  "files": [
+    "bin/",
+    "scripts/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ]
+}
