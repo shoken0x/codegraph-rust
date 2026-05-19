@@ -69,17 +69,18 @@ fn created_file_emits_created_event() {
     let path = dir.path().join("new.ts");
     fs::write(&path, b"export const x = 1;\n").unwrap();
 
-    let ev = rx.recv_timeout(RECV_TIMEOUT).expect("event arrives");
-    // On Windows, a write to a fresh path commonly arrives as Created
-    // OR as Modified (the file is created then written and notify may
-    // collapse). Accept either; just assert it's the right file.
-    let p = match &ev {
-        FileEvent::Created(p) | FileEvent::Modified(p) | FileEvent::Removed(p) => p,
-    };
-    assert_eq!(p.file_name().unwrap(), "new.ts");
+    // macOS FSEvents can fire one event for the parent directory before
+    // the file-specific event arrives — drain a window and look for any
+    // Created/Modified for new.ts. (Windows / Linux usually deliver the
+    // file event first, so the loop typically exits on the first read.)
+    let events = drain(&rx, RECV_TIMEOUT);
     assert!(
-        matches!(ev, FileEvent::Created(_) | FileEvent::Modified(_)),
-        "expected Created or Modified for fresh file, got {ev:?}"
+        events.iter().any(|e| matches!(
+            e,
+            FileEvent::Created(p) | FileEvent::Modified(p)
+                if p.file_name().map(|n| n == "new.ts").unwrap_or(false)
+        )),
+        "expected Created or Modified for new.ts, got {events:?}"
     );
 
     watcher.stop();
@@ -121,9 +122,17 @@ fn modified_file_emits_modified_event() {
         has_event_for(&events, "mod.ts"),
         "expected at least one event for mod.ts, got {events:?}"
     );
+    // macOS FSEvents may classify the re-write of an existing file as
+    // Created (the path is the same; FSEvents reports a coarse change
+    // class). Linux inotify / Windows RDCW report Modified. Accept either
+    // — what we're really testing is "watcher saw the change at all".
     assert!(
-        events.iter().any(|e| matches!(e, FileEvent::Modified(_))),
-        "expected at least one Modified event, got {events:?}"
+        events.iter().any(|e| matches!(
+            e,
+            FileEvent::Modified(p) | FileEvent::Created(p)
+                if p.file_name().map(|n| n == "mod.ts").unwrap_or(false)
+        )),
+        "expected at least one Modified or Created event for mod.ts, got {events:?}"
     );
 
     watcher.stop();
