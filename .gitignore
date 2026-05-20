@@ -19,6 +19,7 @@ Thumbs.db
 
 # Local test sandboxes
 /.codegraph/
+/.codegraph-rust/
 
 # Coverage reports
 /coverage/

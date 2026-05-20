@@ -119,7 +119,13 @@ fn classify(kind: &EventKind) -> Option<EventClass> {
     }
 }
 
-const BUILTIN_IGNORES: &[&str] = &[".git", "node_modules", "target", ".codegraph"];
+const BUILTIN_IGNORES: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    ".codegraph-rust",
+    ".codegraph",
+];
 
 fn is_ignored(path: &Path, user_ignores: &[String]) -> bool {
     for comp in path.components() {
@@ -287,6 +293,7 @@ mod tests {
         assert!(is_ignored(Path::new("/a/.git/HEAD"), &[]));
         assert!(is_ignored(Path::new("/a/node_modules/x/y.js"), &[]));
         assert!(is_ignored(Path::new("/a/target/debug/foo"), &[]));
+        assert!(is_ignored(Path::new("/a/.codegraph-rust/db"), &[]));
         assert!(is_ignored(Path::new("/a/.codegraph/db"), &[]));
         assert!(!is_ignored(Path::new("/a/src/main.rs"), &[]));
     }

@@ -3,6 +3,36 @@
 All notable changes to the Rust rewrite of CodeGraph. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.1] - 2026-05-20
+
+### Breaking changes
+
+- **Per-project data directory renamed `.codegraph/` → `.codegraph-rust/`**.
+  This lets the Rust port coexist with the original TypeScript `codegraph`
+  in the same project (each writes to its own dir). Existing v0.1.x /
+  v0.2.0 indexes are **auto-migrated** on first invocation of any
+  subcommand: if a `.codegraph/codegraph.db` exists and `.codegraph-rust/`
+  does not, the directory is renamed in place — no re-index needed.
+  Migration is conservative: a `.codegraph/` without `codegraph.db` inside
+  is treated as belonging to another tool and left untouched.
+  Regression-locked by `init_migrates_legacy_codegraph_dir_to_codegraph_rust`
+  and `init_does_not_migrate_when_legacy_dir_has_no_db`.
+- The `codegraph-sync` watcher's built-in ignore list now ignores both
+  `.codegraph-rust/` and the legacy `.codegraph/`.
+
+### Fixed
+
+- `codegraph-rust serve --path <DIR>` no longer crashes when the project
+  has never been `init`-ed. Bare sqlite can't create `codegraph.db`
+  without the parent data directory existing, so the MCP server hit
+  `unable to open database file` immediately on launch. Real-world
+  symptom: Claude Desktop / Cursor opened a fresh workspace, spawned
+  `codegraph-rust serve`, the server crashed in <1 s, and the IDE showed
+  no codegraph tools. Now `serve` does `mkdir -p .codegraph-rust/` first
+  so the empty DB is auto-created on first launch; `codegraph_status`
+  then reports 0 nodes and the user runs `codegraph-rust index` when
+  ready. Regression-locked by `serve_auto_inits_codegraph_dir_when_missing`.
+
 ## [0.2.0] - 2026-05-20
 
 ### Breaking changes
@@ -116,6 +146,7 @@ All notable changes to the Rust rewrite of CodeGraph. The format follows
 - Wire-compatible with the TypeScript reference: same `.codegraph/codegraph.db`
   schema, same MCP tool envelopes, same enum string values.
 
+[0.2.1]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.1
 [0.2.0]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.0
 [0.1.1]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.1.1
 [0.1.0]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.1.0

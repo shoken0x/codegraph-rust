@@ -12,8 +12,8 @@ fn bin() -> Command {
 fn init_creates_codegraph_dir_and_db() {
     let dir = TempDir::new().unwrap();
     bin().arg("init").current_dir(dir.path()).assert().success();
-    let cg = dir.path().join(".codegraph");
-    assert!(cg.is_dir(), ".codegraph/ should exist");
+    let cg = dir.path().join(".codegraph-rust");
+    assert!(cg.is_dir(), ".codegraph-rust/ should exist");
     assert!(
         cg.join("codegraph.db").is_file(),
         "codegraph.db should exist"

@@ -39,9 +39,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Create `.codegraph/` and an empty database in the current directory.
+    /// Create `.codegraph-rust/` and an empty database in the current directory.
     Init,
-    /// Remove `.codegraph/` (deletes the DB).
+    /// Remove `.codegraph-rust/` (deletes the DB).
     Uninit,
     /// Walk the project, extract symbols for supported languages, persist to DB.
     Index,
@@ -144,7 +144,7 @@ fn main() -> Result<()> {
 fn cmd_uninit(root: &Path) -> Result<()> {
     let dir = codegraph_dir(root);
     if dir.exists() {
-        std::fs::remove_dir_all(&dir).context("remove .codegraph/")?;
+        std::fs::remove_dir_all(&dir).with_context(|| format!("remove {}", dir.display()))?;
         println!("Removed {}", dir.display());
     } else {
         println!("Nothing to remove ({} does not exist).", dir.display());
@@ -334,22 +334,69 @@ fn cmd_diff(root: &Path, other: &Path, snapshot_only: bool) -> Result<()> {
 }
 
 fn cmd_serve(root: &Path) -> Result<()> {
+    // Auto-init: Claude Desktop / Cursor launch `serve --path X` on workspace
+    // open, often before the user has run `codegraph-rust init`. Bare sqlite
+    // can't create the .db unless the parent dir exists, so we ensure it
+    // here. The DB schema is created on first `Database::open` regardless.
+    migrate_legacy_data_dir(root);
+    let dir = codegraph_dir(root);
+    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let server = codegraph_mcp::McpServer::open(db_path(root)).context("open db for serve")?;
     server.serve_stdio().context("serve stdio")?;
     Ok(())
 }
 
+/// Per-project data directory. Distinct from the TS reference's
+/// `.codegraph/` so both can index the same project without colliding.
+const DATA_DIR_NAME: &str = ".codegraph-rust";
+
+/// Legacy v0.1.x / v0.2.0 data directory. Auto-migrated on first use of
+/// any subcommand that resolves `codegraph_dir()`.
+const LEGACY_DATA_DIR_NAME: &str = ".codegraph";
+
 fn codegraph_dir(root: &Path) -> PathBuf {
-    root.join(".codegraph")
+    root.join(DATA_DIR_NAME)
 }
 
 fn db_path(root: &Path) -> PathBuf {
     codegraph_dir(root).join("codegraph.db")
 }
 
+/// If a user's project still has the legacy `.codegraph/codegraph.db` from
+/// v0.2.0 or earlier and no new `.codegraph-rust/` exists yet, rename the
+/// dir in place. Idempotent and best-effort — on failure we leave the
+/// legacy dir alone and the user gets a fresh empty index in the new dir.
+fn migrate_legacy_data_dir(root: &Path) {
+    let new_dir = root.join(DATA_DIR_NAME);
+    let legacy_dir = root.join(LEGACY_DATA_DIR_NAME);
+    if new_dir.exists() || !legacy_dir.exists() {
+        return;
+    }
+    // Only treat the legacy dir as ours if it has a codegraph.db inside —
+    // otherwise it could be a directory the TS implementation owns.
+    if !legacy_dir.join("codegraph.db").exists() {
+        return;
+    }
+    if let Err(e) = std::fs::rename(&legacy_dir, &new_dir) {
+        eprintln!(
+            "warn: could not migrate {} → {} ({}). A fresh empty index will be created.",
+            legacy_dir.display(),
+            new_dir.display(),
+            e
+        );
+    } else {
+        eprintln!(
+            "migrated {} → {} (from v0.1/v0.2.0)",
+            legacy_dir.display(),
+            new_dir.display()
+        );
+    }
+}
+
 fn cmd_init(root: &Path) -> Result<()> {
+    migrate_legacy_data_dir(root);
     let dir = codegraph_dir(root);
-    std::fs::create_dir_all(&dir).context("create .codegraph/")?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let _ = Database::open(db_path(root)).context("open db")?;
     println!("Initialised {}", dir.display());
     Ok(())
@@ -415,7 +462,11 @@ fn run_index(root: &Path, force_full: bool) -> Result<IndexStats> {
         if path.components().any(|c| {
             matches!(
                 c.as_os_str().to_str(),
-                Some(".codegraph") | Some("node_modules") | Some(".git") | Some("target")
+                Some(".codegraph-rust")
+                    | Some(".codegraph")
+                    | Some("node_modules")
+                    | Some(".git")
+                    | Some("target")
             )
         }) {
             continue;
