@@ -2,9 +2,20 @@
 
 Tracks progress against [`RUST_REWRITE_PLAN.md`](../codegraph/RUST_REWRITE_PLAN.md).
 
-## ✅ Phases 0–5 complete · Released v0.1.1 · Two-profile distribution live
+## ✅ Phases 0–5 complete · Released v0.2.3 · End-to-end Claude integration verified
 
-**14 crates · 300 tests passing · `cargo fmt --check` clean · `cargo clippy --workspace --all-targets -- -D warnings` clean.** Release binary ~33.6 MB per platform.
+**14 crates · 312 tests passing · `cargo fmt --check` clean · `cargo clippy --workspace --all-targets -- -D warnings` clean.** Release binary ~33.6 MB per platform.
+
+## Releases
+
+| Tag | What shipped |
+|:----|:-------------|
+| v0.1.0 | First binary release. **Broken** — `serve` rejected `--path` flag, no MCP integration worked. |
+| v0.1.1 | Fix #1: `serve --path` flag. Fix #2: framework resolver self-detect false-positive. Fix #3: workflow `actions: read`. |
+| v0.2.0 | Rename binary `codegraph` → `codegraph-rust`. MCP server key renamed. Claude Desktop installer target (5th). 3 Skills bundled into plugin. |
+| v0.2.1 | (1) `serve` auto-init when DB missing so Claude Desktop doesn't crash on first launch. (2) Per-project data dir renamed `.codegraph/` → `.codegraph-rust/` to coexist with the TS reference. (3) Legacy `.codegraph/` auto-migrated. |
+| v0.2.2 | Migration trigger moved from init/serve to `main()` so every subcommand fires it. |
+| **v0.2.3** | **MCP zod compliance**: drop responses for JSON-RPC notifications + parse errors (Claude Desktop's strict zod schema rejected `id: null` and any-reply-to-notification). |
 
 ## Distribution
 
@@ -206,7 +217,7 @@ Required secrets:
 ```powershell
 cd codegraph-rs
 
-cargo test --workspace                                  # 300 tests
+cargo test --workspace                                  # 312 tests
 cargo clippy --workspace --all-targets -- -D warnings   # zero warnings
 cargo fmt --all --check                                 # zero diffs
 cargo bench -p codegraph-bench
@@ -220,3 +231,122 @@ cargo run -p codegraph-cli -- query "kind:function calculateTotal"
 cargo run -p codegraph-cli -- install --location local
 cargo run -p codegraph-cli -- serve           # MCP server over stdio
 ```
+
+---
+
+## Plugin-making lessons (v0.1 → v0.2.3 dogfood diary)
+
+Every bug in the table below was found by **actually trying to use** the
+release, not by writing more unit tests. They are listed in the order we
+hit them. Each row's `fix` column shows the regression test that now
+guards the lesson.
+
+### 1. Static tests aren't enough — dogfood is the test
+
+| # | Bug | Symptom | Fix |
+|--:|:----|:--------|:----|
+| 1 | `codegraph install` wrote `--path` into MCP launch args, but `codegraph serve` rejected the unknown flag. | Claude Code / Cursor / Codex spawned the server with `--path X`; clap exited code 2 in <1 ms; the IDE listed zero codegraph tools. | `serve_accepts_path_flag` |
+| 2 | Framework resolvers (actix, axum) matched on their **own implementation source** because the matcher string `"axum::Router"` appears in their `has_axum_marker` function as a string literal. | `codegraph resolve` reported "Framework axum: 18 route edges" on a project that has zero axum code. | `resolver_does_not_self_detect_from_its_own_module_source` + `is_test_path` filter for `/tests/`, `/spec/`, `_test.rs` etc. |
+| 3 | `codegraph serve --path X` opened sqlite at `X/.codegraph/codegraph.db` — but bare sqlite can't create the file unless the parent dir exists. Fresh clones crashed in <1 ms. | Claude Desktop launched server on workspace open, server crashed, IDE silent. | `serve_auto_inits_codegraph_dir_when_missing` |
+| 4 | Migration `.codegraph/` → `.codegraph-rust/` was only triggered inside `cmd_init` and `cmd_serve`. Real users' first command after upgrade is `status` — bypassed migration, reported "not initialised" while legacy dir still on disk. | Upgrade looked broken. | `any_subcommand_triggers_legacy_migration_not_just_init` |
+| 5 | MCP server replied to JSON-RPC **notifications** (`{method, params}` without `id`) with an error frame whose `id` was `null`. Claude Desktop's strict zod schema requires `id: string \| number` and forbids replies to notifications. | After plugin install + Claude Desktop restart: the *new chat* tool list showed codegraph-rust, but every interaction produced a zod parse-error in the IDE logs. | `notifications_get_no_response`, `null_id_treated_as_notification`, `malformed_json_yields_no_response` |
+
+**Five real, IDE-breaking bugs. None of them surfaced via 300+ unit
+tests.** Every single one was found within 60 seconds of trying to use
+the actual release binary the way a normal user would.
+
+### 2. Wire-format clients are stricter than the wire spec
+
+JSON-RPC 2.0 explicitly allows `{"id": null, "error": ...}` on parse
+errors. We dutifully emitted those. **Claude Desktop's zod schema doesn't
+accept it.** The de-facto spec is "what the reference implementation
+parses," not "what the RFC says."
+
+Lesson: when shipping a server that needs to talk to a stricter
+ecosystem, validate against the *client's* schema, not the protocol's.
+Sometimes that means dropping responses the spec says you *may* emit.
+
+### 3. GitHub Actions has undocumented gotchas around release pipelines
+
+We hit each of these in turn shipping v0.1.0 → v0.2.0:
+
+| Gotcha | Diagnosis | Fix |
+|:-------|:----------|:----|
+| `release-build` job uploaded artifacts named `codegraph-<triple>`, but the install script looked for `codegraph-rust-<triple>`. | Renamed binary in Cargo.toml but missed the hard-coded `cp` destination in the release workflow. | Single string-literal change to `codegraph-rust-<triple>`. |
+| `release.yml` triggered, succeeded, but **`mirror-to-public.yml` never ran** even though it listens to `release: types: [published]`. | GitHub Actions silently filters out events triggered by the auto-injected `GITHUB_TOKEN` to prevent infinite loops. | Have `release.yml`'s publish step use a **PAT** (`PUBLIC_REPO_TOKEN`) instead of `GITHUB_TOKEN`. Downstream workflows then fire. |
+| Mirror workflow's `actions/download-artifact@v4` returned `403 Failed to ListArtifacts`. | `permissions: contents: write` is enough to *create* releases but not to *read* cross-job artifacts. | Add `actions: read` to the job's `permissions:`. |
+| Set `PUBLIC_REPO_TOKEN` via `"ghp_..." \| gh secret set ...`. Mirror still 401'd. | PowerShell's `\|` injects CRLF. The secret was stored as `ghp_…\r\n`, which the GitHub API treats as a different token. | Use `gh secret set --body "ghp_..."` (no pipe). |
+| `gh auth token` returns a `gho_*` OAuth token. Setting that as `PUBLIC_REPO_TOKEN` worked locally but 401'd inside Actions. | `gho_*` tokens aren't valid GitHub REST API credentials in CI environments — they need to be exchanged via the gh CLI auth flow, which isn't available to bare `gh` invocations in a workflow. | Generate a **classic PAT** (`ghp_*`) with `repo` scope in the GitHub web UI and store that as the secret. |
+
+### 4. Distribution split (private dev / public install) actually matters
+
+Original v0.1.0 plan: one private repo serves both purposes. Reality:
+
+- **Private repo cannot host anonymous installs.** Any `curl ... | bash`
+  bootstrap requires a `GITHUB_TOKEN` env var. Useless for "send this
+  one-liner to a teammate."
+- **Public repo cannot host the source** (yet — we've chosen to keep
+  the source private for now).
+
+Solution: 2-repo setup with auto-mirror.
+
+```
+codegraph-rust (private, source)
+  ├── ci.yml          (fmt/clippy/coverage/test/release-build)
+  ├── release.yml     (5-target binary, uploads to private GitHub Release)
+  │   └── token: PUBLIC_REPO_TOKEN   ← so release.published fires downstream
+  └── mirror-to-public.yml (release.published → copies binaries cross-repo)
+       └── uses: PUBLIC_REPO_TOKEN (classic PAT, repo scope)
+
+codegraph-rust-public (public)
+  ├── scripts/install.{ps1,sh}   (bootstrap, anonymous fetch)
+  ├── .claude-plugin/{plugin.json, marketplace.json, skills/}
+  └── releases/v*  ← auto-populated by mirror
+```
+
+Single `git tag vX.Y.Z && git push origin vX.Y.Z` triggers the entire
+chain end-to-end. **Zero manual steps after a developer pushes a tag.**
+
+### 5. Claude plugin format = MCP server + Skills, not just MCP server
+
+When we first shipped v0.1.x, the "plugin" was just an MCP server
+manifest. Claude could see the tools, but it had **no idea when to use
+which one**. Asking "where is McpServer defined" sometimes drove a
+`codegraph_search` call and sometimes drove `grep`. Coin-flip.
+
+Adding three Skills (`codebase-orientation`, `impact-analysis`,
+`symbol-lookup`) under `.claude-plugin/skills/SKILL.md` with explicit
+trigger descriptions made tool selection deterministic. The Skill body
+gives Claude a recipe ("first call `codegraph_status`, then
+`codegraph_languages`, then…") rather than letting it improvise.
+
+> A Plugin = MCP tools + Skills that teach when to use them. Shipping
+> just the server is shipping a screwdriver without telling anyone it's
+> for screws.
+
+### 6. The data directory namespace matters
+
+We started with `.codegraph/` — same name as the TypeScript reference.
+A user with **both** installs would clobber the same SQLite file. v0.2.1
+renamed to `.codegraph-rust/` and added auto-migration. **Tools that
+share install ecosystems must use disambiguated namespaces from day one**
+— retrofit migrations are cheap, name collisions in production are not.
+
+### 7. Verification ≠ "all tests pass"
+
+After every release, before announcing "shipped," do this checklist:
+
+1. **Anonymous download** the published binary from the public release
+   (no token).
+2. **Run `--version`** — confirm the right tag is on disk.
+3. **Run the primary user-facing command** in a fresh directory you've
+   never seen (`init && index && status && query`).
+4. **Install into a real MCP client** (`install --location global`),
+   restart the client, look at the *client's* logs for parse errors.
+5. **Trigger the most-used MCP tool** from a fresh chat. Watch
+   stdout/stderr from the server process.
+
+Steps 4–5 are the ones that caught every IDE-breaking bug in section 1
+above. They cannot be automated end-to-end in CI (need real desktop
+apps); but they take 5 minutes manually and they catch what nothing else
+catches.
