@@ -42,10 +42,49 @@ fn parses_multiple_filters_order_independent() {
 }
 
 #[test]
-fn unknown_kind_falls_back_to_text() {
+fn unknown_kind_strips_filter_prefix_so_fts_is_safe() {
+    // Unrecognised `kind:` / `lang:` filters used to leak the raw token
+    // (e.g. `kind:wat`) into the FTS5 query, which SQLite then parsed as
+    // a column-prefix match against a non-existent `kind` column and
+    // failed the whole search with `sqlite: no such column: kind`. The
+    // parser now drops the colon prefix and keeps the value, so a
+    // user-meant filter still contributes a useful free-text term.
     let q = ParsedQuery::parse("kind:wat foo");
     assert!(q.kind.is_none());
-    assert_eq!(q.text, "kind:wat foo");
+    assert_eq!(q.text, "wat foo");
+}
+
+#[test]
+fn unknown_lang_strips_filter_prefix_so_fts_is_safe() {
+    let q = ParsedQuery::parse("lang:xyz foo");
+    assert!(q.language.is_none());
+    assert_eq!(q.text, "xyz foo");
+}
+
+#[test]
+fn lang_alias_rs_maps_to_rust() {
+    let q = ParsedQuery::parse("lang:rs foo");
+    assert_eq!(q.language, Some(Language::Rust));
+    assert_eq!(q.text, "foo");
+}
+
+#[test]
+fn lang_alias_py_maps_to_python() {
+    let q = ParsedQuery::parse("lang:py helper");
+    assert_eq!(q.language, Some(Language::Python));
+    assert_eq!(q.text, "helper");
+}
+
+#[test]
+fn lang_alias_ts_maps_to_typescript() {
+    let q = ParsedQuery::parse("lang:ts foo");
+    assert_eq!(q.language, Some(Language::Typescript));
+}
+
+#[test]
+fn lang_alias_cs_maps_to_csharp() {
+    let q = ParsedQuery::parse("lang:cs foo");
+    assert_eq!(q.language, Some(Language::Csharp));
 }
 
 #[test]

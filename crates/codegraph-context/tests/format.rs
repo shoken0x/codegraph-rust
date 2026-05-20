@@ -33,6 +33,20 @@ fn markdown_renders_heading_and_node_list() {
 }
 
 #[test]
+fn markdown_emits_node_id_so_traversal_tools_can_chain() {
+    // Regression: v0.2.3 omitted node ids entirely, so Claude had no
+    // handle to pass to codegraph_get_node / _callers / _callees /
+    // _impact. The whole graph-traversal workflow was unreachable
+    // from a search result.
+    let nodes = vec![make_node("foo", NodeKind::Function)];
+    let md = format_markdown("t", &nodes);
+    assert!(
+        md.contains("id:id-foo"),
+        "want node id in output, got: {md}"
+    );
+}
+
+#[test]
 fn markdown_groups_by_file_path() {
     let mut a = make_node("foo", NodeKind::Function);
     a.file_path = "a.ts".into();

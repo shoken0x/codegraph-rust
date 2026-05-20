@@ -440,6 +440,31 @@ fn cmd_index(root: &Path) -> Result<()> {
         "Indexed {} files ({} new, {} updated, {} unchanged), {} nodes",
         stats.touched, stats.new, stats.updated, stats.unchanged, stats.nodes
     );
+    // Auto-resolve so `_callers` / `_callees` / `_impact` work
+    // immediately after `index`. v0.2.3 left edges:0 unless the user
+    // also ran `codegraph-rust resolve` manually — the graph traversal
+    // tools looked broken to anyone who didn't read the docs.
+    let db = Database::open(db_path(root)).context("open db for auto-resolve")?;
+    let import_edges = codegraph_resolve::resolve_imports(&db).unwrap_or(0);
+    let mut framework_edges = 0usize;
+    let mut matched: Vec<&'static str> = Vec::new();
+    for fw in codegraph_resolve::all_frameworks() {
+        if fw.detect(&db) {
+            if let Ok(n) = fw.resolve(&db) {
+                framework_edges += n;
+                matched.push(fw.name());
+            }
+        }
+    }
+    println!(
+        "Resolved {import_edges} import edges, {framework_edges} framework edges ({} matched: {})",
+        matched.len(),
+        if matched.is_empty() {
+            "none".to_string()
+        } else {
+            matched.join(", ")
+        }
+    );
     Ok(())
 }
 

@@ -164,10 +164,22 @@ impl McpServer {
             .db
             .lock()
             .map_err(|_| DispatchError::Internal("lock".into()))?;
+        // Disambiguate "no callers" from "node doesn't exist". v0.2.3
+        // returned a bare empty string for both, which silently looked
+        // like a successful empty result.
+        let node = db
+            .get_node(id)
+            .map_err(|e| DispatchError::Internal(e.to_string()))?;
+        if node.is_none() {
+            return Ok(format!("node not found: {id}"));
+        }
         let q = codegraph_graph::GraphQuery::new(&db);
         let ids = q
             .callers(id)
             .map_err(|e| DispatchError::Internal(e.to_string()))?;
+        if ids.is_empty() {
+            return Ok(format!("no callers for {id}"));
+        }
         Ok(ids.join("\n"))
     }
 
@@ -180,10 +192,19 @@ impl McpServer {
             .db
             .lock()
             .map_err(|_| DispatchError::Internal("lock".into()))?;
+        let node = db
+            .get_node(id)
+            .map_err(|e| DispatchError::Internal(e.to_string()))?;
+        if node.is_none() {
+            return Ok(format!("node not found: {id}"));
+        }
         let q = codegraph_graph::GraphQuery::new(&db);
         let ids = q
             .callees(id)
             .map_err(|e| DispatchError::Internal(e.to_string()))?;
+        if ids.is_empty() {
+            return Ok(format!("no callees for {id}"));
+        }
         Ok(ids.join("\n"))
     }
 
@@ -197,6 +218,12 @@ impl McpServer {
             .db
             .lock()
             .map_err(|_| DispatchError::Internal("lock".into()))?;
+        let node = db
+            .get_node(id)
+            .map_err(|e| DispatchError::Internal(e.to_string()))?;
+        if node.is_none() {
+            return Ok(format!("node not found: {id}"));
+        }
         let q = codegraph_graph::GraphQuery::new(&db);
         let ids = q
             .impact_radius(id, depth)
@@ -258,32 +285,78 @@ impl McpServer {
         let import_edges = codegraph_resolve::resolve_imports(&db)
             .map_err(|e| DispatchError::Internal(e.to_string()))?;
         let mut lines = vec![format!("imports: {import_edges} edges")];
-        for fw in codegraph_resolve::frameworks::detect_frameworks(&db) {
-            let n = fw
-                .resolve(&db)
-                .map_err(|e| DispatchError::Internal(e.to_string()))?;
-            lines.push(format!("framework {}: {} route edges", fw.name(), n));
+        // List every known framework with its status, not just the
+        // ones that matched. Users couldn't tell whether a missing
+        // framework meant "no marker file" or "we don't support it".
+        let mut matched: Vec<String> = Vec::new();
+        let mut skipped: Vec<String> = Vec::new();
+        for fw in codegraph_resolve::all_frameworks() {
+            if fw.detect(&db) {
+                let n = fw
+                    .resolve(&db)
+                    .map_err(|e| DispatchError::Internal(e.to_string()))?;
+                matched.push(format!("  {} → {n} route edges", fw.name()));
+            } else {
+                skipped.push(fw.name().to_string());
+            }
+        }
+        lines.push(format!(
+            "frameworks: {} matched, {} skipped (no marker)",
+            matched.len(),
+            skipped.len()
+        ));
+        lines.extend(matched);
+        if !skipped.is_empty() {
+            lines.push(format!("skipped: {}", skipped.join(", ")));
         }
         Ok(lines.join("\n"))
     }
 
     fn tool_files(&self, args: Value) -> std::result::Result<String, DispatchError> {
         let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(500) as usize;
+        let lang_filter = args
+            .get("lang")
+            .and_then(|v| v.as_str())
+            .map(canonical_lang_ext);
+        let pattern = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
         let db = self
             .db
             .lock()
             .map_err(|_| DispatchError::Internal("lock".into()))?;
-        let mut files = db
+        let files = db
             .distinct_file_paths()
             .map_err(|e| DispatchError::Internal(e.to_string()))?;
-        files.truncate(limit);
-        Ok(files.join("\n"))
+        let filtered: Vec<String> = files
+            .into_iter()
+            .filter(|p| {
+                lang_filter
+                    .as_deref()
+                    .map(|ext| {
+                        std::path::Path::new(p)
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .map(|e| e.eq_ignore_ascii_case(ext))
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(true)
+            })
+            .filter(|p| pattern.is_empty() || p.contains(pattern))
+            .take(limit)
+            .collect();
+        Ok(filtered.join("\n"))
     }
 
     fn tool_context(&self, args: Value) -> std::result::Result<String, DispatchError> {
         let task = args.get("task").and_then(|v| v.as_str()).unwrap_or("");
         let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
-        let parsed = ParsedQuery::parse(task);
+        // `context` takes natural-language task descriptions ("refactor
+        // handle_raw in mcp lib"). Feeding that whole phrase straight
+        // to FTS5 returns "no matches" because FTS does phrase / AND
+        // matching by default. Tokenise: keep identifier-like words,
+        // drop English stopwords, OR-join into an FTS5 disjunction so
+        // any keyword can match.
+        let fts_query = tokenize_task(task);
+        let parsed = ParsedQuery::parse(&fts_query);
         let db = self
             .db
             .lock()
@@ -331,8 +404,8 @@ fn tools_list() -> Value {
               "inputSchema": { "type": "object", "properties": { "id": {"type": "string"}, "depth": {"type": "integer"} }, "required": ["id"] }},
             { "name": "codegraph_status", "description": "Print DB stats: file / node / edge counts.",
               "inputSchema": { "type": "object", "properties": {} }},
-            { "name": "codegraph_files", "description": "List distinct file paths in the index.",
-              "inputSchema": { "type": "object", "properties": { "limit": {"type": "integer"} }}},
+            { "name": "codegraph_files", "description": "List distinct file paths in the index. Optional `lang` (e.g. \"rs\", \"py\") and `pattern` (substring) filters.",
+              "inputSchema": { "type": "object", "properties": { "limit": {"type": "integer"}, "lang": {"type": "string"}, "pattern": {"type": "string"} }}},
             { "name": "codegraph_resolve", "description": "Run import + framework resolution. Returns edge count summary.",
               "inputSchema": { "type": "object", "properties": {} }},
             { "name": "codegraph_languages", "description": "Breakdown of indexed files by extension.",
@@ -355,4 +428,145 @@ fn success_response(id: Value, result: Value) -> String {
 
 fn error_response(id: Value, code: i64, message: &str) -> String {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }).to_string()
+}
+
+/// Map a user-supplied language label (`rs`, `rust`, `python`, `py`) to
+/// the file extension the index uses, so `codegraph_files lang: "rs"`
+/// and `lang: "rust"` both match `.rs` files.
+fn canonical_lang_ext(s: &str) -> String {
+    match s.to_ascii_lowercase().as_str() {
+        "rust" => "rs".into(),
+        "python" => "py".into(),
+        "typescript" => "ts".into(),
+        "javascript" => "js".into(),
+        "csharp" => "cs".into(),
+        "kotlin" => "kt".into(),
+        "ruby" => "rb".into(),
+        "cpp" | "c++" => "cpp".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Tokenise a natural-language task into an FTS5-friendly OR-disjunction
+/// of identifier-like terms. Drops English stopwords and any token shorter
+/// than 3 characters (FTS5 trigram floor + reduces noise). Examples:
+///
+/// ```text
+/// "refactor handle_raw in mcp lib" → "refactor OR handle_raw OR mcp OR lib"
+/// "what is this codebase" → ""   // all stopwords, falls through to empty
+/// ```
+fn tokenize_task(task: &str) -> String {
+    const STOPWORDS: &[&str] = &[
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "into",
+        "what",
+        "where",
+        "when",
+        "who",
+        "why",
+        "how",
+        "this",
+        "that",
+        "these",
+        "those",
+        "are",
+        "was",
+        "were",
+        "has",
+        "have",
+        "had",
+        "but",
+        "not",
+        "any",
+        "all",
+        "can",
+        "should",
+        "would",
+        "could",
+        "may",
+        "might",
+        "must",
+        "will",
+        "shall",
+        "does",
+        "did",
+        "you",
+        "your",
+        "yours",
+        "ours",
+        "their",
+        "them",
+        "they",
+        "its",
+        "his",
+        "her",
+        "him",
+        "she",
+        "out",
+        "off",
+        "via",
+        "per",
+        "between",
+        "about",
+        "around",
+        "above",
+        "below",
+        "before",
+        "after",
+        "during",
+        "while",
+        "until",
+        "since",
+        "than",
+        "then",
+        "also",
+        "such",
+        "some",
+        "many",
+        "few",
+        "more",
+        "less",
+        "most",
+        "least",
+        "very",
+        "just",
+        "only",
+        "even",
+        "either",
+        "neither",
+        "both",
+        "each",
+        "every",
+        "other",
+        "another",
+        "same",
+        "different",
+        "new",
+        "old",
+        "good",
+        "bad",
+        "yes",
+        "no",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for raw in task.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        if raw.is_empty() {
+            continue;
+        }
+        let lower = raw.to_ascii_lowercase();
+        if lower.len() < 3 {
+            continue;
+        }
+        if STOPWORDS.contains(&lower.as_str()) {
+            continue;
+        }
+        // Keep the original casing — identifiers like `handleRaw` differ
+        // from `handleraw` to FTS5's prefix index.
+        out.push(raw.to_string());
+    }
+    out.join(" OR ")
 }

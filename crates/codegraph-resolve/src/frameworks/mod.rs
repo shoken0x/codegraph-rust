@@ -78,11 +78,12 @@ pub trait FrameworkResolver: Send + Sync {
     fn resolve(&self, db: &Database) -> Result<usize>;
 }
 
-/// Return one fresh resolver instance per framework that detects on
-/// this DB. Ordering is stable (Express, Django, Rails) so callers can
-/// rely on it for deterministic output.
-pub fn detect_frameworks(db: &Database) -> Vec<Box<dyn FrameworkResolver>> {
-    let all: Vec<Box<dyn FrameworkResolver>> = vec![
+/// Return one fresh resolver instance per known framework, in stable
+/// declaration order. Callers that want only the resolvers matching
+/// this codebase should chain `.filter(|r| r.detect(db))` (or use
+/// [`detect_frameworks`]).
+pub fn all_frameworks() -> Vec<Box<dyn FrameworkResolver>> {
+    vec![
         Box::new(ExpressResolver),
         Box::new(DjangoResolver),
         Box::new(RailsResolver),
@@ -96,8 +97,17 @@ pub fn detect_frameworks(db: &Database) -> Vec<Box<dyn FrameworkResolver>> {
         Box::new(AspNetResolver),
         Box::new(SvelteKitResolver),
         Box::new(VaporResolver),
-    ];
-    all.into_iter().filter(|r| r.detect(db)).collect()
+    ]
+}
+
+/// Return one fresh resolver instance per framework that detects on
+/// this DB. Ordering is stable (Express, Django, Rails …) so callers
+/// can rely on it for deterministic output.
+pub fn detect_frameworks(db: &Database) -> Vec<Box<dyn FrameworkResolver>> {
+    all_frameworks()
+        .into_iter()
+        .filter(|r| r.detect(db))
+        .collect()
 }
 
 /// Shared helper: enumerate every node in the DB via the FTS5 name

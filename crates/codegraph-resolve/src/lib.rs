@@ -32,7 +32,7 @@ pub mod name_matcher;
 pub mod path_alias;
 pub mod types;
 
-pub use frameworks::{detect_frameworks, FrameworkResolver};
+pub use frameworks::{all_frameworks, detect_frameworks, FrameworkResolver};
 pub use name_matcher::{Candidate, NameMatcher, MAX_SCORE};
 pub use path_alias::{AliasPattern, PathAliases};
 pub use types::{ResolvedRef, UnresolvedRef};

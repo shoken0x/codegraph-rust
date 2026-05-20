@@ -22,24 +22,32 @@ pub struct ParsedQuery {
 
 impl ParsedQuery {
     pub fn parse(input: &str) -> Self {
-        let mut text_tokens: Vec<&str> = Vec::new();
+        let mut text_tokens: Vec<String> = Vec::new();
         let mut kind: Option<NodeKind> = None;
         let mut language: Option<Language> = None;
         for token in input.split_whitespace() {
             if let Some(rest) = token.strip_prefix("kind:") {
+                // Unknown kind keeps the *value* as a free-text term
+                // but drops the `kind:` prefix — leaving the prefix in
+                // place leaks into FTS5 as a column-scoped match on a
+                // column called `kind`, which doesn't exist, and the
+                // whole search fails with `sqlite: no such column:
+                // kind`.
                 match parse_kind(rest) {
                     Some(k) => kind = Some(k),
-                    None => text_tokens.push(token),
+                    None => text_tokens.push(sanitize_fts_token(rest)),
                 }
             } else if let Some(rest) = token.strip_prefix("lang:") {
                 match parse_lang(rest) {
                     Some(l) => language = Some(l),
-                    None => text_tokens.push(token),
+                    None => text_tokens.push(sanitize_fts_token(rest)),
                 }
             } else {
-                text_tokens.push(token);
+                text_tokens.push(sanitize_fts_token(token));
             }
         }
+        // Drop empty tokens that sanitization may have produced.
+        let text_tokens: Vec<String> = text_tokens.into_iter().filter(|t| !t.is_empty()).collect();
         ParsedQuery {
             text: text_tokens.join(" "),
             kind,
@@ -52,12 +60,53 @@ impl ParsedQuery {
     }
 }
 
+/// Strip FTS5 column-prefix syntax (`foo:bar`) and quote-bare punctuation
+/// out of a free-text token so we never hand the query parser a frame it
+/// will reject. We intentionally do NOT pass arbitrary user input to FTS5
+/// — any token containing `:` we treat as suspect (likely a typo'd
+/// filter like `lang:rs`) and drop the colon prefix.
+fn sanitize_fts_token(token: &str) -> String {
+    // If the token contains a colon, take only the part after the last
+    // colon — `lang:rs` → `rs`, `foo:bar:baz` → `baz`. This means an
+    // unrecognised `kind:` / `lang:` filter still contributes a useful
+    // search term instead of being dropped entirely.
+    let cleaned = match token.rsplit_once(':') {
+        Some((_, after)) => after,
+        None => token,
+    };
+    // FTS5 chokes on bare double-quotes / parens inside terms. Strip them.
+    cleaned
+        .chars()
+        .filter(|c| !matches!(c, '"' | '(' | ')'))
+        .collect()
+}
+
 fn parse_kind(s: &str) -> Option<NodeKind> {
     serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
 }
 
+/// Try the snake_case enum variant first, then a small alias table so
+/// users can type the common short form (`rs`, `py`, `ts`, `cs`, `kt`,
+/// `rb`, `cpp`, `js`, `jsx`, `tsx`).
 fn parse_lang(s: &str) -> Option<Language> {
-    serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
+    if let Ok(l) = serde_json::from_value::<Language>(serde_json::Value::String(s.to_string())) {
+        return Some(l);
+    }
+    let canonical = match s.to_ascii_lowercase().as_str() {
+        "rs" => "rust",
+        "py" => "python",
+        "ts" => "typescript",
+        "tsx" => "tsx",
+        "jsx" => "jsx",
+        "js" | "mjs" | "cjs" => "javascript",
+        "cs" => "csharp",
+        "kt" | "kts" => "kotlin",
+        "rb" => "ruby",
+        "c++" | "cxx" | "cc" => "cpp",
+        "h" => "c",
+        _ => return None,
+    };
+    serde_json::from_value(serde_json::Value::String(canonical.to_string())).ok()
 }
 
 /// Execute a parsed query against `db`.

@@ -25,13 +25,20 @@ pub fn format_markdown(task: &str, nodes: &[Node]) -> String {
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_string))
                 .unwrap_or_default();
+            // `id:` prefix is intentional: it gives Claude an obvious
+            // handle to chain into codegraph_get_node / _callers /
+            // _callees / _impact without re-grepping. The original
+            // format dropped the id entirely, breaking the whole
+            // graph-traversal workflow because Claude had nothing to
+            // pass to those tools.
             writeln!(
                 out,
-                "- `{kind}` **{name}** — {path}:{line}",
+                "- `{kind}` **{name}** — {path}:{line}  `id:{id}`",
                 kind = kind,
                 name = n.name,
                 path = n.file_path,
-                line = n.start_line
+                line = n.start_line,
+                id = n.id,
             )
             .unwrap();
         }

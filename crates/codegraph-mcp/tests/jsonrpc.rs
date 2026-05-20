@@ -203,6 +203,120 @@ fn notifications_get_no_response() {
 }
 
 #[test]
+fn search_output_includes_node_id_for_chaining() {
+    // Regression for v0.2.4 bug #2: search output dropped node ids, so
+    // Claude had nothing to feed into _get_node / _callers / _callees /
+    // _impact. Every traversal asks "from which id?" — the id must be
+    // discoverable from search.
+    let (_d, s) = server_with_data();
+    let resp = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_search", "arguments": { "query": "calculateTotal" } }),
+    );
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("id:abc"), "search must echo node id: {text}");
+}
+
+#[test]
+fn callers_for_missing_node_says_not_found_not_empty_string() {
+    // v0.2.3 returned an empty string for both "no callers" and
+    // "node doesn't exist" — silently looked like a successful zero
+    // result. v0.2.4 disambiguates.
+    let (_d, s) = server_with_data();
+    let resp = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_callers", "arguments": { "id": "nope" } }),
+    );
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("node not found"),
+        "want explicit not-found message: {text}"
+    );
+}
+
+#[test]
+fn callees_for_existing_but_isolated_node_says_no_callees() {
+    let (_d, s) = server_with_data();
+    let resp = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_callees", "arguments": { "id": "abc" } }),
+    );
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("no callees"),
+        "want explicit empty-edge marker, got: {text}"
+    );
+}
+
+#[test]
+fn files_lang_filter_returns_only_matching_extensions() {
+    // Regression for v0.2.4 bug #7. lang filter should narrow result.
+    let (_d, s) = server_with_data();
+    let resp = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_files", "arguments": { "lang": "ts" } }),
+    );
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("src/a.ts"), "want ts file present: {text}");
+    let resp_rs = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_files", "arguments": { "lang": "rs" } }),
+    );
+    let text_rs = resp_rs["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        !text_rs.contains("src/a.ts"),
+        "lang:rs must exclude ts file: {text_rs}"
+    );
+}
+
+#[test]
+fn resolve_summary_lists_skipped_frameworks() {
+    // Regression for v0.2.4 bug #6. Previous output silently dropped
+    // every framework that failed detection — users couldn't tell
+    // whether a framework was supported but not in this codebase, or
+    // not supported at all.
+    let (_d, s) = server_with_data();
+    let resp = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_resolve", "arguments": {} }),
+    );
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("frameworks:"), "want summary line: {text}");
+    assert!(
+        text.contains("skipped"),
+        "want skipped list when no framework matches synthetic 1-node fixture: {text}"
+    );
+}
+
+#[test]
+fn context_tokenises_natural_language_task() {
+    // Regression for v0.2.4 bug #5: feeding the whole task phrase
+    // into FTS5 returned `_No matching nodes._` even when an
+    // identifier inside the phrase was indexed. tokenize_task() now
+    // OR-joins identifier-like tokens so any keyword can match.
+    let (_d, s) = server_with_data();
+    let resp = rpc(
+        &s,
+        "tools/call",
+        json!({
+            "name": "codegraph_context",
+            "arguments": { "task": "what does calculateTotal do in this codebase" },
+        }),
+    );
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("calculateTotal"),
+        "context must match identifier hidden inside natural-language task: {text}"
+    );
+}
+
+#[test]
 fn null_id_treated_as_notification() {
     // Some clients send `"id": null` instead of omitting the field. By
     // spec that's a notification too; respond with nothing.

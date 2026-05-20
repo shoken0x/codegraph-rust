@@ -3,6 +3,75 @@
 All notable changes to the Rust rewrite of CodeGraph. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.4] - 2026-05-20
+
+### Fixed
+
+A full-coverage MCP tool sweep on the codegraph-rs repo itself surfaced
+**seven bugs** that made the public surface feel half-finished. All seven
+are fixed in this release and pinned by regression tests.
+
+- **Bug 1 — `index` did not auto-build edges.** A fresh `codegraph-rust
+  index` left `edges: 0`, so every graph traversal tool
+  (`_callers` / `_callees` / `_impact`) returned empty. Users had to know
+  to run `codegraph-rust resolve` separately. `cmd_index` now chains the
+  resolve pass and reports `Resolved N import edges, M framework edges
+  (k matched: …)`.
+- **Bug 2 — `codegraph_search` output omitted node ids.** Output was
+  `- \`function\` **foo** — path:line`, so Claude (or any caller) had
+  nothing to feed into `_get_node` / `_callers` / `_callees` / `_impact`.
+  The whole traversal chain was unreachable from a search hit. Format
+  now appends `\`id:<node_id>\``. Locked by
+  `markdown_emits_node_id_so_traversal_tools_can_chain` and the new
+  `search_output_includes_node_id_for_chaining` MCP integration test.
+- **Bug 3 — `kind:` / `lang:` filters silently exploded.** Unrecognised
+  filter values (e.g. `lang:rs`) leaked the raw `lang:rs` token into the
+  FTS5 query, where SQLite parsed it as a column-prefix match against a
+  non-existent `lang` column and failed the whole search with
+  `sqlite: no such column: lang`. The advertised filter syntax was
+  unusable for the obvious short forms. Two changes: the parser now
+  drops the colon prefix when parsing fails (so the value still
+  contributes a useful free-text term, never `column:value`), and the
+  `lang:` lookup gained an alias table (`rs → rust`, `py → python`,
+  `ts → typescript`, `js → javascript`, `cs → csharp`, `kt → kotlin`,
+  `rb → ruby`, `cpp → cpp`, plus `jsx` / `tsx` passthrough). Five new
+  query-parser tests.
+- **Bug 4 — `_callers` / `_callees` returned bare empty strings.** No
+  way to tell "no callers" from "node doesn't exist", and both
+  silently looked like a successful zero result. Now: explicit
+  `node not found: <id>` when the id misses the DB, `no callers for
+  <id>` / `no callees for <id>` when the node exists but the graph is
+  empty for it. Mirrors the existing `get_node` / `impact` behaviour.
+- **Bug 5 — `codegraph_context` failed on natural-language tasks.**
+  The Skills teach Claude to call `_context` with phrases like
+  `"refactor handle_raw in mcp lib"`, but the handler passed the whole
+  phrase straight into FTS5, which does AND/phrase matching by default,
+  so even when `handle_raw` was indexed the result was
+  `_No matching nodes._`. New `tokenize_task` helper strips
+  punctuation, drops English stopwords + sub-3-char tokens, and
+  OR-joins the rest into an FTS5 disjunction so any keyword can match.
+- **Bug 6 — `codegraph_resolve` hid skipped frameworks.** Output listed
+  only the matched resolvers, so users couldn't tell whether a missing
+  framework meant "no marker file" or "we don't support it". New
+  output explicitly reports `frameworks: N matched, M skipped (no
+  marker)` and lists the skipped names. New `all_frameworks()` helper
+  in `codegraph-resolve` enumerates every resolver without filtering.
+- **Bug 7 — `codegraph_files` had no language or pattern filter.** Only
+  a `limit` arg, so callers had to fetch the full file list and
+  post-filter client-side. Added optional `lang` (extension or full
+  language name, both accepted) and `pattern` (substring) arguments.
+
+### Internal
+
+- Five new regression tests in `crates/codegraph-mcp/tests/jsonrpc.rs`
+  covering id chaining, error-message consistency, resolve summary,
+  `_files` filtering, and the natural-language context path.
+- Two new tests in `crates/codegraph-context/tests/format.rs` and
+  `crates/codegraph-search/tests/query_parser.rs` lock the markdown
+  format and the new filter aliases respectively.
+- New `codegraph_resolve::all_frameworks()` exported helper; existing
+  `detect_frameworks` is now a thin filter over it.
+
 ## [0.2.3] - 2026-05-20
 
 ### Fixed
@@ -177,6 +246,7 @@ All notable changes to the Rust rewrite of CodeGraph. The format follows
 - Wire-compatible with the TypeScript reference: same `.codegraph/codegraph.db`
   schema, same MCP tool envelopes, same enum string values.
 
+[0.2.4]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.4
 [0.2.3]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.3
 [0.2.2]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.2
 [0.2.1]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.1
