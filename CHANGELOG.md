@@ -3,6 +3,18 @@
 All notable changes to the Rust rewrite of CodeGraph. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.2] - 2026-05-20
+
+### Fixed
+
+- v0.2.1 only ran the legacy `.codegraph/ → .codegraph-rust/` migration
+  inside `cmd_init` and `cmd_serve`. Real users hit it via
+  `codegraph-rust status` (their first command after upgrade), which
+  bypassed migration and reported "not initialised" while the legacy
+  directory still sat on disk. Moved the migration call up to `main()`
+  so every subcommand triggers it. Regression-locked by
+  `any_subcommand_triggers_legacy_migration_not_just_init`.
+
 ## [0.2.1] - 2026-05-20
 
 ### Breaking changes
@@ -146,6 +158,7 @@ All notable changes to the Rust rewrite of CodeGraph. The format follows
 - Wire-compatible with the TypeScript reference: same `.codegraph/codegraph.db`
   schema, same MCP tool envelopes, same enum string values.
 
+[0.2.2]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.2
 [0.2.1]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.1
 [0.2.0]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.0
 [0.1.1]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.1.1
