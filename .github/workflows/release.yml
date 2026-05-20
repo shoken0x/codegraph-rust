@@ -40,10 +40,10 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/${{ matrix.exe }} dist/codegraph-${{ matrix.target }}${{ matrix.exe == 'codegraph.exe' && '.exe' || '' }}
+          cp target/${{ matrix.target }}/release/${{ matrix.exe }} dist/codegraph-rust-${{ matrix.target }}${{ matrix.exe == 'codegraph-rust.exe' && '.exe' || '' }}
       - uses: actions/upload-artifact@v4
         with:
-          name: codegraph-${{ matrix.target }}
+          name: codegraph-rust-${{ matrix.target }}
           path: dist/*
 
   release:
@@ -81,3 +81,8 @@ jobs:
           body_path: release-notes.md
           draft: false
           prerelease: false
+          # Use the cross-repo PAT instead of GITHUB_TOKEN. Without this the
+          # `release.published` event is silently filtered (Actions never
+          # fires downstream workflows for releases created with the auto
+          # GITHUB_TOKEN), so mirror-to-public.yml wouldn't trigger.
+          token: ${{ secrets.PUBLIC_REPO_TOKEN }}
