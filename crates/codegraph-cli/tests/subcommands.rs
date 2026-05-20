@@ -206,6 +206,46 @@ fn init_migrates_legacy_codegraph_dir_to_codegraph_rust() {
 }
 
 #[test]
+fn any_subcommand_triggers_legacy_migration_not_just_init() {
+    // Regression: in an earlier v0.2.1 draft, migration ran inside cmd_init
+    // / cmd_serve only. Real users hit it via cmd_status (their first
+    // command after upgrading) — at which point status reported "not
+    // initialised" because db_path looked at the new dir while the legacy
+    // dir still sat untouched.
+    use codegraph_core::{Language, Node, NodeKind};
+    use codegraph_db::Database;
+    let dir = TempDir::new().unwrap();
+    let legacy = dir.path().join(".codegraph");
+    std::fs::create_dir_all(&legacy).unwrap();
+    {
+        let db = Database::open(legacy.join("codegraph.db")).unwrap();
+        db.upsert_node(&Node::new(
+            "n".into(),
+            NodeKind::Function,
+            "x".into(),
+            "q".into(),
+            "f".into(),
+            Language::Typescript,
+            1,
+            1,
+            0,
+            1,
+            1,
+        ))
+        .unwrap();
+    }
+    // Run `status` (NOT init) — should still see the migrated db.
+    bin()
+        .arg("status")
+        .current_dir(dir.path())
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("nodes:      1"));
+    assert!(!legacy.exists(), "legacy dir should be gone");
+    assert!(dir.path().join(".codegraph-rust").exists());
+}
+
+#[test]
 fn init_does_not_migrate_when_legacy_dir_has_no_db() {
     // The TS reference also uses `.codegraph/`. If we see a legacy dir that
     // doesn't contain our codegraph.db sentinel, leave it alone — it may

@@ -123,6 +123,10 @@ impl From<LocationArg> for Location {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let cwd = std::env::current_dir()?;
+    // One-shot migration of legacy `.codegraph/` from v0.1.x/v0.2.0 →
+    // `.codegraph-rust/`. Safe to call on every invocation: bails immediately
+    // if the new dir already exists or the legacy dir doesn't look like ours.
+    migrate_legacy_data_dir(&cwd);
     match cli.command {
         Cmd::Init => cmd_init(&cwd),
         Cmd::Uninit => cmd_uninit(&cwd),
