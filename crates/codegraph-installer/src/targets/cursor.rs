@@ -115,7 +115,7 @@ fn do_detect(mcp_path: PathBuf, cursor_dir: PathBuf) -> DetectionResult {
         .ok()
         .and_then(|v| {
             v.get("mcpServers")
-                .and_then(|s| s.get("codegraph"))
+                .and_then(|s| s.get(shared::MCP_SERVER_NAME))
                 .map(|_| true)
         })
         .unwrap_or(false);

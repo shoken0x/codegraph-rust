@@ -1,4 +1,4 @@
-//! Integration tests for `CodexTarget`.
+﻿//! Integration tests for `CodexTarget`.
 //!
 //! All tests use local mode (cwd-rooted paths) via a tempdir override
 //! so they never touch the real $HOME or USERPROFILE.
@@ -61,7 +61,7 @@ fn install_creates_config_toml_with_mcp_servers_codegraph() {
 
     let s = read(&fx.config_toml());
     assert!(
-        s.contains("[mcp_servers.codegraph]"),
+        s.contains("[mcp_servers.codegraph-rust]"),
         "should contain header; got:\n{s}"
     );
 
@@ -69,7 +69,7 @@ fn install_creates_config_toml_with_mcp_servers_codegraph() {
     let parsed: toml::Value = toml::from_str(&s).expect("parse toml");
     let entry = parsed
         .get("mcp_servers")
-        .and_then(|v| v.get("codegraph"))
+        .and_then(|v| v.get("codegraph-rust"))
         .expect("mcp_servers.codegraph table present");
     assert!(entry.get("command").and_then(|v| v.as_str()).is_some());
     let args = entry.get("args").and_then(|v| v.as_array()).expect("args");
@@ -99,7 +99,7 @@ fn install_preserves_sibling_mcp_servers_table() {
         s.contains("[mcp_servers.other]"),
         "sibling table should survive; got:\n{s}"
     );
-    assert!(s.contains("[mcp_servers.codegraph]"));
+    assert!(s.contains("[mcp_servers.codegraph-rust]"));
 
     let parsed: toml::Value = toml::from_str(&s).expect("parse toml");
     assert_eq!(
@@ -129,7 +129,7 @@ fn install_preserves_comments_in_config_toml() {
         "user comment must remain; got:\n{s}"
     );
     assert!(s.contains("[other]"));
-    assert!(s.contains("[mcp_servers.codegraph]"));
+    assert!(s.contains("[mcp_servers.codegraph-rust]"));
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn uninstall_removes_codegraph_table_only() {
 
     let s = read(&fx.config_toml());
     assert!(
-        !s.contains("[mcp_servers.codegraph]"),
+        !s.contains("[mcp_servers.codegraph-rust]"),
         "codegraph table should be gone; got:\n{s}"
     );
     assert!(
@@ -179,7 +179,7 @@ fn uninstall_removes_codegraph_table_only() {
     let parsed: toml::Value = toml::from_str(&s).expect("parse toml");
     assert!(parsed
         .get("mcp_servers")
-        .and_then(|v| v.get("codegraph"))
+        .and_then(|v| v.get("codegraph-rust"))
         .is_none());
     assert!(parsed["mcp_servers"]["other"]["command"].as_str().is_some());
 }

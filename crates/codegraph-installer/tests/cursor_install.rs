@@ -1,4 +1,4 @@
-//! Integration tests for `CursorTarget`.
+﻿//! Integration tests for `CursorTarget`.
 //!
 //! All tests run in local mode against a `TempDir` so they never touch the
 //! real `~/.cursor`. The Cursor target exposes `with_local_root` for this.
@@ -60,7 +60,7 @@ fn local_install_writes_mcp_json_with_path_arg() {
         .expect("install ok");
 
     let v = read_json(&fx.mcp_json());
-    let args = v["mcpServers"]["codegraph"]["args"]
+    let args = v["mcpServers"]["codegraph-rust"]["args"]
         .as_array()
         .expect("args array");
     let strs: Vec<&str> = args.iter().map(|a| a.as_str().unwrap()).collect();
@@ -93,7 +93,7 @@ fn global_install_uses_workspace_folder_placeholder() {
 
     // For the test override, global mcp.json lives at <root>/.cursor/mcp.json too.
     let v = read_json(&fx.mcp_json());
-    let args = v["mcpServers"]["codegraph"]["args"]
+    let args = v["mcpServers"]["codegraph-rust"]["args"]
         .as_array()
         .expect("args array");
     let strs: Vec<&str> = args.iter().map(|a| a.as_str().unwrap()).collect();
@@ -179,5 +179,5 @@ fn uninstall_preserves_other_mcp_servers() {
         v["mcpServers"]["othertool"].is_object(),
         "sibling MCP server must survive uninstall, got {v}"
     );
-    assert!(v["mcpServers"].get("codegraph").is_none());
+    assert!(v["mcpServers"].get("codegraph-rust").is_none());
 }

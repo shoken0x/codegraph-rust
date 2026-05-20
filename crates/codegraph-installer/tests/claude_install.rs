@@ -1,4 +1,4 @@
-//! Integration tests for `ClaudeTarget`.
+﻿//! Integration tests for `ClaudeTarget`.
 //!
 //! All tests use local mode (cwd-rooted paths) via `InstallOptions::project_root`
 //! and a per-test `TempDir`, so they never touch the real $HOME or USERPROFILE.
@@ -65,7 +65,7 @@ fn install_local_creates_claude_json_and_md() {
 
     let v = read_json(&fx.claude_json());
     assert!(
-        v["mcpServers"]["codegraph"].is_object(),
+        v["mcpServers"]["codegraph-rust"].is_object(),
         "codegraph MCP server entry should be present, got {v}"
     );
 
@@ -112,7 +112,7 @@ fn install_then_uninstall_removes_codegraph_section_only() {
     let v = read_json(&fx.claude_json());
     assert!(
         v.get("mcpServers")
-            .and_then(|s| s.get("codegraph"))
+            .and_then(|s| s.get("codegraph-rust"))
             .is_none(),
         "codegraph entry must be gone"
     );
@@ -148,7 +148,7 @@ fn uninstall_preserves_sibling_mcp_servers() {
         v["mcpServers"]["othertool"].is_object(),
         "sibling MCP server should survive uninstall, got {v}"
     );
-    assert!(v["mcpServers"].get("codegraph").is_none());
+    assert!(v["mcpServers"].get("codegraph-rust").is_none());
 }
 
 #[test]

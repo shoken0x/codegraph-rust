@@ -1,4 +1,4 @@
-//! Integration tests for `OpencodeTarget`.
+﻿//! Integration tests for `OpencodeTarget`.
 //!
 //! All tests use local mode rooted at a `TempDir` so they never touch
 //! the real `$HOME` / `%USERPROFILE%`. Local mode places the opencode
@@ -71,7 +71,7 @@ fn install_creates_jsonc_for_greenfield() {
     let body = fs::read_to_string(fx.jsonc()).unwrap();
     let v: Value = serde_json::from_str(&body).expect("greenfield jsonc must be plain JSON");
     assert!(
-        v["mcpServers"]["codegraph"].is_object(),
+        v["mcpServers"]["codegraph-rust"].is_object(),
         "codegraph entry must be present, got {v}"
     );
 
@@ -100,7 +100,7 @@ fn install_uses_existing_json_if_jsonc_missing() {
 
     let body = fs::read_to_string(fx.json()).unwrap();
     let v: Value = serde_json::from_str(&body).expect("parse .json");
-    assert!(v["mcpServers"]["codegraph"].is_object());
+    assert!(v["mcpServers"]["codegraph-rust"].is_object());
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn install_preserves_leading_comments() {
     let body_start = after.find('{').expect("must have a JSON body");
     let body = &after[body_start..];
     let v: Value = serde_json::from_str(body).expect("body parses as JSON");
-    assert!(v["mcpServers"]["codegraph"].is_object());
+    assert!(v["mcpServers"]["codegraph-rust"].is_object());
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn uninstall_preserves_sibling_mcp_servers() {
         "sibling must survive uninstall, got {v}"
     );
     assert!(
-        v["mcpServers"].get("codegraph").is_none(),
+        v["mcpServers"].get("codegraph-rust").is_none(),
         "codegraph must be removed"
     );
 }

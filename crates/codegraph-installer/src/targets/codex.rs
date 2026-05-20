@@ -134,16 +134,18 @@ fn upsert_codegraph_table(doc: &mut DocumentMut, table: Table) {
     // We addressed via dotted key — make sure it serializes as
     // `[mcp_servers.codegraph]` not inline.
     servers.set_implicit(true);
-    servers.insert("codegraph", Item::Table(table));
+    servers.insert(crate::shared::MCP_SERVER_NAME, Item::Table(table));
 }
 
-/// Remove `mcp_servers.codegraph` if present. Returns true on removal.
+/// Remove `mcp_servers.codegraph-rust` (and legacy `mcp_servers.codegraph`)
+/// if present. Returns true on removal.
 fn remove_codegraph_table(doc: &mut DocumentMut) -> bool {
     let Some(servers) = doc.get_mut("mcp_servers").and_then(|i| i.as_table_mut()) else {
         return false;
     };
-    let removed = servers.remove("codegraph").is_some();
-    // If `mcp_servers` is now empty, drop it too so the file stays tidy.
+    let removed_new = servers.remove(crate::shared::MCP_SERVER_NAME).is_some();
+    let removed_old = servers.remove("codegraph").is_some();
+    let removed = removed_new || removed_old;
     if removed && servers.is_empty() {
         doc.remove("mcp_servers");
     }
@@ -173,7 +175,7 @@ impl AgentTarget for CodexTargetWith {
             .and_then(|doc| {
                 doc.get("mcp_servers")
                     .and_then(|i| i.as_table())
-                    .and_then(|t| t.get("codegraph"))
+                    .and_then(|t| t.get(crate::shared::MCP_SERVER_NAME))
                     .map(|_| ())
             })
             .is_some();

@@ -6,7 +6,7 @@
 # What it does:
 #   1. Detects your CPU architecture (x64 / arm64).
 #   2. Downloads the matching codegraph release binary from GitHub.
-#   3. Places it at $env:USERPROFILE\.codegraph\bin\codegraph.exe
+#   3. Places it at $env:USERPROFILE\.codegraph\bin\codegraph-rust.exe
 #   4. Adds that directory to your user PATH (idempotent).
 #   5. Wires codegraph into Claude Code / Cursor / Codex / opencode by running
 #      `codegraph install --location global`.
@@ -40,8 +40,8 @@ function Get-DownloadUrl([string]$Target) {
     $headers = @{ "User-Agent" = "codegraph-installer"; "Accept" = "application/vnd.github+json" }
     if ($env:GITHUB_TOKEN) { $headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)" }
     $rel = Invoke-RestMethod -Uri $apiUrl -Headers $headers
-    $asset = $rel.assets | Where-Object { $_.name -eq "codegraph-$Target.exe" }
-    if (-not $asset) { throw "No asset codegraph-$Target.exe on release $($rel.tag_name)" }
+    $asset = $rel.assets | Where-Object { $_.name -eq "codegraph-rust-$Target.exe" }
+    if (-not $asset) { throw "No asset codegraph-rust-$Target.exe on release $($rel.tag_name)" }
     return @{ Url = $asset.url; Tag = $rel.tag_name }
 }
 
@@ -68,7 +68,7 @@ Write-Host "Downloading codegraph $($info.Tag)…"
 
 $binDir = Join-Path $env:USERPROFILE ".codegraph\bin"
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-$binPath = Join-Path $binDir "codegraph.exe"
+$binPath = Join-Path $binDir "codegraph-rust.exe"
 
 Download-Asset -ApiUrl $info.Url -Dest $binPath
 Write-Host "Wrote $binPath"

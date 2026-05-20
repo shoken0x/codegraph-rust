@@ -269,7 +269,7 @@ impl AgentTarget for OpencodeTarget {
             .map(|text| parse_jsonc(&text))
             .and_then(|v| {
                 v.get("mcpServers")
-                    .and_then(|s| s.get("codegraph"))
+                    .and_then(|s| s.get(crate::shared::MCP_SERVER_NAME))
                     .cloned()
             })
             .is_some();

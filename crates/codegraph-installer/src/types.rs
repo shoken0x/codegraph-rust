@@ -9,9 +9,10 @@ pub enum Location {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum TargetId {
     Claude,
+    ClaudeDesktop,
     Cursor,
     Codex,
     Opencode,
@@ -21,6 +22,7 @@ impl TargetId {
     pub fn display_name(self) -> &'static str {
         match self {
             TargetId::Claude => "Claude Code",
+            TargetId::ClaudeDesktop => "Claude Desktop",
             TargetId::Cursor => "Cursor",
             TargetId::Codex => "Codex CLI",
             TargetId::Opencode => "opencode",

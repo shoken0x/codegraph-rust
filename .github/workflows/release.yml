@@ -18,11 +18,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-pc-windows-msvc,    os: windows-latest, exe: codegraph.exe }
-          - { target: x86_64-apple-darwin,       os: macos-latest,   exe: codegraph }
-          - { target: aarch64-apple-darwin,      os: macos-latest,   exe: codegraph }
-          - { target: x86_64-unknown-linux-gnu,  os: ubuntu-latest,  exe: codegraph }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-latest,  exe: codegraph }
+          - { target: x86_64-pc-windows-msvc,    os: windows-latest, exe: codegraph-rust.exe }
+          - { target: x86_64-apple-darwin,       os: macos-latest,   exe: codegraph-rust }
+          - { target: aarch64-apple-darwin,      os: macos-latest,   exe: codegraph-rust }
+          - { target: x86_64-unknown-linux-gnu,  os: ubuntu-latest,  exe: codegraph-rust }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-latest,  exe: codegraph-rust }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

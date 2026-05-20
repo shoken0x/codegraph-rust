@@ -10,6 +10,12 @@ use std::path::{Path, PathBuf};
 pub const MCP_SECTION_START: &str = "<!-- codegraph:start -->";
 pub const MCP_SECTION_END: &str = "<!-- codegraph:end -->";
 
+/// Key written under `mcpServers` / `[mcp_servers.<name>]` for the codegraph
+/// MCP server. Kept here so a single constant rules every target file.
+/// Distinct from the original TS reference (`"codegraph"`) so the two
+/// implementations can coexist in the same agent config.
+pub const MCP_SERVER_NAME: &str = "codegraph-rust";
+
 pub fn instructions_template() -> &'static str {
     include_str!("../instructions-template.md")
 }
@@ -82,13 +88,17 @@ pub fn upsert_mcp_server(root: &mut Value, entry: Value) {
         .entry("mcpServers")
         .or_insert_with(|| Value::Object(Default::default()));
     let servers_obj = servers.as_object_mut().expect("mcpServers must be object");
-    servers_obj.insert("codegraph".into(), entry);
+    servers_obj.insert(MCP_SERVER_NAME.into(), entry);
 }
 
 /// Remove `root.mcpServers.codegraph` if present. Returns true if removed.
 pub fn remove_mcp_server(root: &mut Value) -> bool {
     if let Some(servers) = root.get_mut("mcpServers").and_then(|v| v.as_object_mut()) {
-        return servers.remove("codegraph").is_some();
+        // Remove both the new key and the legacy "codegraph" key (left over
+        // from v0.1.x installs) so an uninstall covers both states.
+        let removed_new = servers.remove(MCP_SERVER_NAME).is_some();
+        let removed_old = servers.remove("codegraph").is_some();
+        return removed_new || removed_old;
     }
     false
 }

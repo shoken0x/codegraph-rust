@@ -28,7 +28,7 @@ fn language_tag(lang: Language) -> String {
 
 #[derive(Parser)]
 #[command(
-    name = "codegraph",
+    name = "codegraph-rust",
     version,
     about = "Local-first code intelligence (Rust)"
 )]

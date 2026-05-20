@@ -113,7 +113,7 @@ fn detect_impl(loc: Location) -> DetectionResult {
         .ok()
         .and_then(|v| {
             v.get("mcpServers")
-                .and_then(|s| s.get("codegraph"))
+                .and_then(|s| s.get(shared::MCP_SERVER_NAME))
                 .cloned()
         })
         .is_some();

@@ -9,7 +9,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 fn bin() -> Command {
-    Command::cargo_bin("codegraph").unwrap()
+    Command::cargo_bin("codegraph-rust").unwrap()
 }
 
 #[test]
@@ -29,7 +29,7 @@ fn e2e_full_pipeline_indexes_typescript_and_finds_via_mcp_search() {
         .success();
 
     // Spin up the serve subcommand as a subprocess, send one MCP request.
-    let bin_path = assert_cmd::cargo::cargo_bin("codegraph");
+    let bin_path = assert_cmd::cargo::cargo_bin("codegraph-rust");
     let mut child = StdCommand::new(&bin_path)
         .arg("serve")
         .current_dir(dir.path())

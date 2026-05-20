@@ -6,7 +6,7 @@ use std::fs;
 use tempfile::TempDir;
 
 fn bin() -> Command {
-    Command::cargo_bin("codegraph").unwrap()
+    Command::cargo_bin("codegraph-rust").unwrap()
 }
 
 fn init_with_one_ts_file() -> TempDir {

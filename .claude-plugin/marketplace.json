@@ -1,11 +1,11 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-marketplace.json",
-  "name": "peterctwang-codegraph",
-  "description": "Single-plugin marketplace exposing codegraph (Rust code-intelligence + MCP server).",
+  "name": "peterctwang-codegraph-rust",
+  "description": "Single-plugin marketplace exposing codegraph-rust (Rust code-intelligence + MCP server + 3 skills).",
   "plugins": [
     {
-      "id": "codegraph",
-      "version": "0.1.1",
+      "id": "codegraph-rust",
+      "version": "0.2.0",
       "manifest": ".claude-plugin/plugin.json"
     }
   ]

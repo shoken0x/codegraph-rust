@@ -1,30 +1,48 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin.json",
-  "name": "codegraph",
-  "version": "0.1.1",
-  "description": "Local-first code intelligence. Indexes 21 languages with tree-sitter, exposes a knowledge graph to Claude over MCP.",
-  "homepage": "https://github.com/peterctwang/codegraph-rust",
-  "repository": "https://github.com/peterctwang/codegraph-rust",
+  "name": "codegraph-rust",
+  "version": "0.2.0",
+  "description": "Local-first code intelligence. Indexes 21 languages with tree-sitter, exposes a knowledge graph to Claude over MCP, ships 3 skills that teach Claude when to use which tool.",
+  "homepage": "https://github.com/peterctwang/codegraph-rust-public",
+  "repository": "https://github.com/peterctwang/codegraph-rust-public",
   "license": "MIT",
   "keywords": [
     "mcp",
     "code-intelligence",
     "tree-sitter",
-    "knowledge-graph"
+    "knowledge-graph",
+    "skills"
+  ],
+  "skills": [
+    {
+      "name": "codebase-orientation",
+      "path": "skills/codebase-orientation/SKILL.md",
+      "description": "Auto-loads when the user opens an unfamiliar codebase / asks for an overview."
+    },
+    {
+      "name": "impact-analysis",
+      "path": "skills/impact-analysis/SKILL.md",
+      "description": "Auto-loads when the user asks who calls X, what X depends on, or whether a deletion is safe."
+    },
+    {
+      "name": "symbol-lookup",
+      "path": "skills/symbol-lookup/SKILL.md",
+      "description": "Auto-loads when the user asks where a symbol is defined / used."
+    }
   ],
   "mcpServers": {
-    "codegraph": {
-      "command": "codegraph",
+    "codegraph-rust": {
+      "command": "codegraph-rust",
       "args": ["serve", "--path", "${workspaceFolder}"],
       "description": "Tree-sitter-backed semantic code index. Tools: codegraph_search, codegraph_get_node, codegraph_callers, codegraph_callees, codegraph_impact, codegraph_status, codegraph_files, codegraph_resolve, codegraph_languages, codegraph_context."
     }
   },
   "requirements": {
-    "binary": "codegraph",
+    "binary": "codegraph-rust",
     "bootstrap": {
-      "windows": "iwr https://github.com/peterctwang/codegraph-rust/raw/main/scripts/install.ps1 | iex",
-      "unix": "curl -fsSL https://github.com/peterctwang/codegraph-rust/raw/main/scripts/install.sh | bash"
+      "windows": "iwr https://github.com/peterctwang/codegraph-rust-public/raw/main/scripts/install.ps1 | iex",
+      "unix": "curl -fsSL https://github.com/peterctwang/codegraph-rust-public/raw/main/scripts/install.sh | bash"
     },
-    "note": "Run the bootstrap once to install the codegraph binary and put it on PATH; this plugin then activates automatically in every Claude Code session."
+    "note": "Run the bootstrap once to install the codegraph-rust binary and put it on PATH; this plugin then activates automatically in every Claude Code session."
   }
 }

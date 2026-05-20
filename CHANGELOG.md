@@ -3,6 +3,47 @@
 All notable changes to the Rust rewrite of CodeGraph. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.0] - 2026-05-20
+
+### Breaking changes
+
+- **Binary renamed `codegraph` → `codegraph-rust`**. Existing installs need to
+  re-run the bootstrap (`install.{ps1,sh}`) so the new binary lands on PATH and
+  Claude Code / Cursor / Codex / opencode pick up the renamed entry.
+- **MCP server key renamed `mcpServers.codegraph` → `mcpServers.codegraph-rust`**
+  in every agent config. This makes the Rust port coexist cleanly with the
+  original TypeScript `codegraph` if a user has both. `codegraph-rust uninstall`
+  removes BOTH the new and the legacy keys, so cleanup is automatic.
+- **Release asset names renamed `codegraph-<triple>` → `codegraph-rust-<triple>`**.
+  v0.1.x install scripts won't auto-upgrade to v0.2.0; install scripts published
+  with v0.2.0 know about the new asset name.
+
+### Added
+
+- **Claude Desktop installer target** (`crates/codegraph-installer/src/targets/claude_desktop.rs`).
+  `codegraph-rust install --location global` now writes
+  `~/.config/Claude/claude_desktop_config.json` (Linux) /
+  `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) /
+  `%APPDATA%\Claude\claude_desktop_config.json` (Windows) alongside the other
+  4 agents. The MCP entry hard-codes `--path <project_root>` because Claude
+  Desktop doesn't pass workspace context.
+- **3 Claude Code skills** under `.claude-plugin/skills/`:
+  - `codebase-orientation` — auto-loads when the user enters an unfamiliar
+    codebase. Routes them through `codegraph_status` / `_languages` / `_files` /
+    `_search` for an entry-point briefing.
+  - `impact-analysis` — auto-loads on "who calls X" / "what depends on X" /
+    "is it safe to delete Y". Routes through `codegraph_callers` /
+    `codegraph_impact`.
+  - `symbol-lookup` — auto-loads on "where is X defined / used". Routes through
+    `codegraph_search` with `kind:` / `lang:` filters.
+- 6 Claude Desktop installer regression tests covering install / uninstall /
+  detect / idempotency / sibling preservation / legacy key removal.
+
+### Internal
+
+- `MCP_SERVER_NAME` constant in `codegraph-installer::shared` so a single
+  symbol rules the entry-key across all 5 targets.
+
 ## [0.1.1] - 2026-05-19
 
 ### Fixed
@@ -75,5 +116,6 @@ All notable changes to the Rust rewrite of CodeGraph. The format follows
 - Wire-compatible with the TypeScript reference: same `.codegraph/codegraph.db`
   schema, same MCP tool envelopes, same enum string values.
 
+[0.2.0]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.0
 [0.1.1]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.1.1
 [0.1.0]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.1.0

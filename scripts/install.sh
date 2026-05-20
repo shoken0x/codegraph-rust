@@ -58,7 +58,7 @@ resolve_asset_url() {
         -H "$(auth_header)" "$(api_url)")"; then
         err "Failed to fetch release metadata. If this is a private repo, set GITHUB_TOKEN."
     fi
-    local asset_name="codegraph-${target}"
+    local asset_name="codegraph-rust-${target}"
     local url
     url="$(echo "$rel" | python3 -c "
 import json, sys
@@ -107,7 +107,7 @@ main() {
 
     local bin_dir="$HOME/.codegraph/bin"
     mkdir -p "$bin_dir"
-    local bin_path="$bin_dir/codegraph"
+    local bin_path="$bin_dir/codegraph-rust"
 
     curl -fsSL -H "Accept: application/octet-stream" \
         -H "$(auth_header)" \

@@ -1,6 +1,7 @@
 use crate::{AgentTarget, TargetId};
 
 pub mod claude;
+pub mod claude_desktop;
 pub mod codex;
 pub mod cursor;
 pub mod opencode;
@@ -9,6 +10,7 @@ pub mod opencode;
 pub fn registry() -> Vec<Box<dyn AgentTarget>> {
     vec![
         Box::new(claude::ClaudeTarget),
+        Box::new(claude_desktop::ClaudeDesktopTarget::new()),
         Box::new(cursor::CursorTarget),
         Box::new(codex::CodexTarget::default()),
         Box::new(opencode::OpencodeTarget::default()),
