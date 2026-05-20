@@ -36,23 +36,41 @@ impl McpServer {
         })
     }
 
-    /// Process one raw JSON-RPC message, return the response string.
-    pub fn handle_raw(&self, line: &str) -> Result<String> {
+    /// Process one raw JSON-RPC message.
+    ///
+    /// Returns `Ok(Some(response))` for a request that demands a reply, and
+    /// `Ok(None)` for:
+    ///
+    /// * notifications (no `id` field — JSON-RPC 2.0 forbids responding)
+    /// * parse errors when we can't recover any id to echo back. The MCP
+    ///   reference clients (Claude Desktop / Cursor) enforce `id: string |
+    ///   number` via zod and reject `id: null` outright, so emitting a
+    ///   parse-error frame with `id: null` poisons the channel. Logging
+    ///   to stderr instead keeps the validator happy.
+    pub fn handle_raw(&self, line: &str) -> Result<Option<String>> {
         let req: Value = match serde_json::from_str(line) {
             Ok(v) => v,
-            Err(_) => return Ok(error_response(Value::Null, -32700, "parse error")),
+            Err(e) => {
+                eprintln!("codegraph: dropped unparseable JSON-RPC frame ({e})");
+                return Ok(None);
+            }
         };
-        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        // No `id` field → JSON-RPC notification. Silently honour it (or
+        // ignore unknown notifications) without writing a response back.
+        let raw_id = req.get("id");
+        if raw_id.is_none() || raw_id.is_some_and(|v| v.is_null()) {
+            return Ok(None);
+        }
+        let id = raw_id.cloned().unwrap();
         let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
         let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-        match self.dispatch(method, params) {
-            Ok(result) => Ok(success_response(id, result)),
-            Err(DispatchError::MethodNotFound) => {
-                Ok(error_response(id, -32601, "method not found"))
-            }
-            Err(DispatchError::InvalidParams(msg)) => Ok(error_response(id, -32602, &msg)),
-            Err(DispatchError::Internal(msg)) => Ok(error_response(id, -32603, &msg)),
-        }
+        let resp = match self.dispatch(method, params) {
+            Ok(result) => success_response(id, result),
+            Err(DispatchError::MethodNotFound) => error_response(id, -32601, "method not found"),
+            Err(DispatchError::InvalidParams(msg)) => error_response(id, -32602, &msg),
+            Err(DispatchError::Internal(msg)) => error_response(id, -32603, &msg),
+        };
+        Ok(Some(resp))
     }
 
     fn dispatch(&self, method: &str, params: Value) -> std::result::Result<Value, DispatchError> {
@@ -287,9 +305,12 @@ impl McpServer {
             if line.trim().is_empty() {
                 continue;
             }
-            let resp = self.handle_raw(&line)?;
-            writeln!(out, "{resp}")?;
-            out.flush()?;
+            if let Some(resp) = self.handle_raw(&line)? {
+                writeln!(out, "{resp}")?;
+                out.flush()?;
+            }
+            // None means "no response required" (notification or unparseable
+            // frame) — keep the loop alive without writing to stdout.
         }
         Ok(())
     }

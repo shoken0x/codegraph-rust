@@ -39,7 +39,10 @@ fn rpc(server: &McpServer, method: &str, params: serde_json::Value) -> serde_jso
         "method": method,
         "params": params,
     });
-    let resp = server.handle_raw(&req.to_string()).unwrap();
+    let resp = server
+        .handle_raw(&req.to_string())
+        .unwrap()
+        .expect("request with id must produce a response");
     serde_json::from_str(&resp).unwrap()
 }
 
@@ -172,9 +175,43 @@ fn unknown_method_returns_jsonrpc_error() {
 }
 
 #[test]
-fn malformed_json_returns_parse_error() {
+fn malformed_json_yields_no_response() {
+    // Updated for zod compliance with MCP reference clients (Claude
+    // Desktop / Cursor). Returning `{"id": null, "error": ...}` poisoned
+    // the channel because the client schema requires id to be string|
+    // number. v0.2.3 swallows unparseable frames silently (with a stderr
+    // log) instead.
     let (_d, s) = server_with_data();
-    let resp_str = s.handle_raw("not json").unwrap();
-    let resp: serde_json::Value = serde_json::from_str(&resp_str).unwrap();
-    assert_eq!(resp["error"]["code"], -32700);
+    let resp = s.handle_raw("not json").unwrap();
+    assert!(resp.is_none(), "parse error must not write to stdout");
+}
+
+#[test]
+fn notifications_get_no_response() {
+    // JSON-RPC 2.0 notifications have no `id`. The server MUST NOT reply
+    // even if the method doesn't exist. Regression for the zod-validator
+    // crash that happened when Claude Desktop sent
+    // `notifications/initialized` post-handshake.
+    let (_d, s) = server_with_data();
+    let notif = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized",
+        "params": {},
+    });
+    let resp = s.handle_raw(&notif.to_string()).unwrap();
+    assert!(resp.is_none(), "notifications must not produce a response");
+}
+
+#[test]
+fn null_id_treated_as_notification() {
+    // Some clients send `"id": null` instead of omitting the field. By
+    // spec that's a notification too; respond with nothing.
+    let (_d, s) = server_with_data();
+    let notif = json!({
+        "jsonrpc": "2.0",
+        "id": null,
+        "method": "tools/list",
+    });
+    let resp = s.handle_raw(&notif.to_string()).unwrap();
+    assert!(resp.is_none(), "null-id frame must not produce a response");
 }

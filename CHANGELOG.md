@@ -3,6 +3,25 @@
 All notable changes to the Rust rewrite of CodeGraph. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.3] - 2026-05-20
+
+### Fixed
+
+- **MCP zod-compliance**. Reference clients (Claude Desktop / Cursor) wrap
+  every line our server emits in a zod parse, with `id: string | number`
+  (no `null`) and strict alternatives for request / response /
+  notification shapes. Earlier versions broke both:
+  - Replied to JSON-RPC **notifications** (no `id` field) with an error
+    frame. Spec forbids any response to a notification, and the client's
+    zod schema rejected the frame outright.
+  - On unparseable input, emitted `{"id": null, "error": ...}`. zod's
+    union for `id` doesn't accept `null`, so the channel was poisoned.
+  Both paths now return `Ok(None)` from `handle_raw` and the stdio loop
+  writes nothing. Unparseable frames are logged to stderr. Three new
+  regression tests in `crates/codegraph-mcp/tests/jsonrpc.rs`
+  (`malformed_json_yields_no_response`, `notifications_get_no_response`,
+  `null_id_treated_as_notification`).
+
 ## [0.2.2] - 2026-05-20
 
 ### Fixed
@@ -158,6 +177,7 @@ All notable changes to the Rust rewrite of CodeGraph. The format follows
 - Wire-compatible with the TypeScript reference: same `.codegraph/codegraph.db`
   schema, same MCP tool envelopes, same enum string values.
 
+[0.2.3]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.3
 [0.2.2]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.2
 [0.2.1]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.1
 [0.2.0]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.0
