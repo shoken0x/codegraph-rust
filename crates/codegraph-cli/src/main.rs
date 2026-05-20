@@ -296,6 +296,8 @@ fn cmd_resolve(root: &Path) -> Result<()> {
     let db = Database::open(db_path(root)).context("open db")?;
     let import_edges = codegraph_resolve::resolve_imports(&db)?;
     println!("Imports resolved: {import_edges} new edges");
+    let call_edges = codegraph_resolve::resolve_calls(&db)?;
+    println!("Calls resolved: {call_edges} new edges");
     let frameworks = codegraph_resolve::frameworks::detect_frameworks(&db);
     if frameworks.is_empty() {
         println!("No frameworks detected.");
@@ -446,6 +448,7 @@ fn cmd_index(root: &Path) -> Result<()> {
     // tools looked broken to anyone who didn't read the docs.
     let db = Database::open(db_path(root)).context("open db for auto-resolve")?;
     let import_edges = codegraph_resolve::resolve_imports(&db).unwrap_or(0);
+    let call_edges = codegraph_resolve::resolve_calls(&db).unwrap_or(0);
     let mut framework_edges = 0usize;
     let mut matched: Vec<&'static str> = Vec::new();
     for fw in codegraph_resolve::all_frameworks() {
@@ -457,7 +460,7 @@ fn cmd_index(root: &Path) -> Result<()> {
         }
     }
     println!(
-        "Resolved {import_edges} import edges, {framework_edges} framework edges ({} matched: {})",
+        "Resolved {import_edges} import edges, {call_edges} call edges, {framework_edges} framework edges ({} matched: {})",
         matched.len(),
         if matched.is_empty() {
             "none".to_string()
@@ -518,6 +521,9 @@ fn run_index(root: &Path, force_full: bool) -> Result<IndexStats> {
         }
         if prior.is_some() {
             db.delete_nodes_in_file(&rel_str)?;
+            // Drop stale call-sites from the previous extraction so we
+            // don't double-emit Calls edges after `resolve_calls`.
+            let _ = db.delete_call_sites_in_file(&rel_str);
             stats.updated += 1;
         } else {
             stats.new += 1;
@@ -536,6 +542,17 @@ fn run_index(root: &Path, force_full: bool) -> Result<IndexStats> {
         for n in &result.nodes {
             db.upsert_node(n)?;
             stats.nodes += 1;
+        }
+        // Persist call-sites so `resolve_calls` can bind them.
+        for cs in &result.call_sites {
+            let _ = db.upsert_call_site(
+                &cs.enclosing_id,
+                &cs.name,
+                &cs.file_path,
+                &language_tag(lang),
+                cs.start_line,
+                cs.start_column,
+            );
         }
         db.upsert_file_record(
             &rel_str,

@@ -324,7 +324,12 @@ impl McpServer {
             .map_err(|_| DispatchError::Internal("lock".into()))?;
         let import_edges = codegraph_resolve::resolve_imports(&db)
             .map_err(|e| DispatchError::Internal(e.to_string()))?;
-        let mut lines = vec![format!("imports: {import_edges} edges")];
+        let call_edges = codegraph_resolve::resolve_calls(&db)
+            .map_err(|e| DispatchError::Internal(e.to_string()))?;
+        let mut lines = vec![
+            format!("imports: {import_edges} edges"),
+            format!("calls: {call_edges} edges"),
+        ];
         // List every known framework with its status, not just the
         // ones that matched. Users couldn't tell whether a missing
         // framework meant "no marker file" or "we don't support it".

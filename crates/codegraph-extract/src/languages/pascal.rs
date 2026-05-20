@@ -10,7 +10,7 @@
 //! - Comments come in three flavours emitted as a single `comment` node:
 //!   `{ ... }`, `(* ... *)`, and `// ...`. Brace-style is the canonical doc form.
 //! - Generic functions use a `genericTpl` wrapper around the name with
-//!   `genericArgs` children (`genericArg` → `identifier`).
+//!   `genericArgs` children (`genericArg` ??`identifier`).
 //! - Directives like `inline;` / `overload;` are surfaced as `procAttribute`
 //!   nodes and exposed via the `decorators` field for symmetry with other langs.
 
@@ -32,7 +32,10 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
     let mut nodes = Vec::new();
     let bytes = input.source.as_bytes();
     walk(tree.root_node(), bytes, input, None, None, &mut nodes);
-    Ok(ExtractResult { nodes })
+    Ok(ExtractResult {
+        nodes,
+        ..Default::default()
+    })
 }
 
 fn walk(

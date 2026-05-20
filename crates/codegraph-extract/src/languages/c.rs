@@ -17,7 +17,10 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
     let mut nodes = Vec::new();
     let bytes = input.source.as_bytes();
     walk(tree.root_node(), bytes, input, &mut nodes);
-    Ok(ExtractResult { nodes })
+    Ok(ExtractResult {
+        nodes,
+        ..Default::default()
+    })
 }
 
 fn walk(node: TsNode, src: &[u8], input: &ExtractInput<'_>, out: &mut Vec<Node>) {

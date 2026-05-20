@@ -1,6 +1,6 @@
 //! Rust extractor.
 
-use crate::{node_id, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, Result};
 use codegraph_core::{Node, NodeKind, Visibility};
 use tree_sitter::{Node as TsNode, Parser};
 
@@ -15,6 +15,7 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
             path: input.path.to_string(),
         })?;
     let mut nodes = Vec::new();
+    let mut call_sites = Vec::new();
     let bytes = input.source.as_bytes();
     let mut import_counter: u32 = 0;
     walk(
@@ -22,24 +23,46 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
         bytes,
         input,
         None,
+        None,
         false,
         &mut import_counter,
         &mut nodes,
+        &mut call_sites,
     );
-    Ok(ExtractResult { nodes })
+    Ok(ExtractResult { nodes, call_sites })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     node: TsNode,
     src: &[u8],
     input: &ExtractInput<'_>,
     parent: Option<&str>,
+    enclosing_id: Option<&str>,
     inside_impl: bool,
     import_counter: &mut u32,
     out: &mut Vec<Node>,
+    calls: &mut Vec<CallSite>,
 ) {
     if node.kind() == "use_declaration" {
         emit_rust_use(node, src, input, import_counter, out);
+    }
+    // Capture call sites — only inside a function/method body.
+    if let Some(enc) = enclosing_id {
+        if node.kind() == "call_expression" {
+            if let Some(fn_node) = node.child_by_field_name("function") {
+                if let Some(name) = rust_callee_name(fn_node, src) {
+                    let start = node.start_position();
+                    calls.push(CallSite {
+                        enclosing_id: enc.to_string(),
+                        name,
+                        file_path: input.path.to_string(),
+                        start_line: (start.row as u32) + 1,
+                        start_column: start.column as u32,
+                    });
+                }
+            }
+        }
     }
     let kind = match node.kind() {
         "function_item" => {
@@ -56,6 +79,7 @@ fn walk(
     };
 
     let mut next_parent: Option<String> = parent.map(|s| s.to_string());
+    let mut next_enclosing: Option<String> = enclosing_id.map(|s| s.to_string());
     let mut next_inside_impl = inside_impl;
 
     if let Some(k) = kind {
@@ -69,7 +93,7 @@ fn walk(
             let start = node.start_position();
             let end = node.end_position();
             let mut n = Node::new(
-                id,
+                id.clone(),
                 k,
                 name.to_string(),
                 qname,
@@ -90,6 +114,12 @@ fn walk(
             n.visibility = rs_visibility(node, src);
             n.type_parameters = rs_type_parameters(node, src);
             out.push(n);
+            // Only Function/Method count as enclosing scopes for call
+            // sites — type definitions shouldn't claim calls in their
+            // associated fns/methods.
+            if matches!(k, NodeKind::Function | NodeKind::Method) {
+                next_enclosing = Some(id);
+            }
             next_parent = Some(short);
         }
     } else if node.kind() == "impl_item" {
@@ -109,10 +139,41 @@ fn walk(
             src,
             input,
             next_parent.as_deref(),
+            next_enclosing.as_deref(),
             next_inside_impl,
             import_counter,
             out,
+            calls,
         );
+    }
+}
+
+/// Extract the callee identifier from a Rust `call_expression`'s function
+/// node. Returns the *final* identifier so that `a.b.c()` → `c`,
+/// `foo::bar()` → `bar`. Bare `foo()` → `foo`.
+fn rust_callee_name(node: TsNode, src: &[u8]) -> Option<String> {
+    match node.kind() {
+        "identifier" | "type_identifier" | "field_identifier" => {
+            std::str::from_utf8(&src[node.byte_range()])
+                .ok()
+                .map(|s| s.to_string())
+        }
+        "field_expression" => {
+            // `a.b.c` — final identifier in the `field` field.
+            node.child_by_field_name("field")
+                .and_then(|n| std::str::from_utf8(&src[n.byte_range()]).ok())
+                .map(|s| s.to_string())
+        }
+        "scoped_identifier" => {
+            // `foo::bar` — last segment.
+            node.child_by_field_name("name")
+                .and_then(|n| std::str::from_utf8(&src[n.byte_range()]).ok())
+                .map(|s| s.to_string())
+        }
+        "generic_function" => node
+            .child_by_field_name("function")
+            .and_then(|f| rust_callee_name(f, src)),
+        _ => None,
     }
 }
 

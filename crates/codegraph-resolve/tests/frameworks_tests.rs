@@ -66,13 +66,24 @@ fn express_detect_returns_false_on_empty_db() {
 
 #[test]
 fn express_resolves_app_get_handler_to_route_node() {
-    let (_tmp, db) = open_db();
-    // Seed a TS handler whose name matches the Express HTTP-verb heuristic.
+    let (tmp, db) = open_db();
+    // Lay source on disk so the resolver can scan it. We deliberately
+    // do NOT put it under a `/tests/` segment — `is_test_path` would
+    // filter that out.
+    let dir = tmp.path().join("src").join("routes");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("users.ts");
+    fs::write(
+        &file,
+        "app.get('/users', getUsers);\nrouter.post(\"/items\", createItem);\n",
+    )
+    .unwrap();
+    let p = file.to_str().unwrap().replace('\\', "/");
     db.upsert_node(&mk_node(
         "fn1",
         NodeKind::Function,
         "getUsers",
-        "src/routes/users.ts",
+        &p,
         Language::Typescript,
     ))
     .unwrap();
@@ -81,13 +92,42 @@ fn express_resolves_app_get_handler_to_route_node() {
     assert!(r.detect(&db), "express should detect on TS handler files");
     let written = r.resolve(&db).unwrap();
     assert!(
-        written >= 1,
-        "expected at least one route edge, got {written}"
+        written >= 2,
+        "expected >=2 route edges (one per literal), got {written}"
     );
 
     let edges = db.edges_from("fn1").unwrap();
     assert!(edges.iter().any(|e| e.kind == EdgeKind::References));
-    assert!(count_routes(&db) >= 1);
+    let routes: Vec<_> = db
+        .search_nodes("name:GET*", 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == NodeKind::Route)
+        .collect();
+    assert!(
+        routes.iter().any(|r| r.name == "GET /users"),
+        "expected GET /users route, got {:?}",
+        routes.iter().map(|r| &r.name).collect::<Vec<_>>()
+    );
+    assert!(count_routes(&db) >= 2);
+}
+
+#[test]
+fn express_skips_when_source_unavailable() {
+    let (_tmp, db) = open_db();
+    // No real file on disk -> resolver should write zero routes
+    // (no graph-only fallback per v0.3.0 spec).
+    db.upsert_node(&mk_node(
+        "fn-ghost",
+        NodeKind::Function,
+        "getUsers",
+        "src/nowhere/users.ts",
+        Language::Typescript,
+    ))
+    .unwrap();
+
+    let r = ExpressResolver;
+    assert_eq!(r.resolve(&db).unwrap(), 0);
 }
 
 #[test]
@@ -108,23 +148,43 @@ fn django_detect_returns_true_when_urls_py_present() {
 
 #[test]
 fn django_resolves_handler_in_urls_py() {
-    let (_tmp, db) = open_db();
+    let (tmp, db) = open_db();
+    let dir = tmp.path().join("myapp");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("urls.py");
+    fs::write(
+        &file,
+        "from django.urls import path, re_path\n\nurlpatterns = [\n    path('users/', views.list_users),\n    re_path(r'^items/$', views.list_items),\n]\n",
+    )
+    .unwrap();
+    let p = file.to_str().unwrap().replace('\\', "/");
     db.upsert_node(&mk_node(
         "view1",
         NodeKind::Function,
         "user_detail",
-        "myapp/urls.py",
+        &p,
         Language::Python,
     ))
     .unwrap();
 
     let r = DjangoResolver;
     let written = r.resolve(&db).unwrap();
-    assert!(written >= 1, "expected at least one route edge");
+    assert!(written >= 2, "expected >=2 route edges, got {written}");
 
     let edges = db.edges_from("view1").unwrap();
     assert!(edges.iter().any(|e| e.kind == EdgeKind::References));
-    assert!(count_routes(&db) >= 1);
+    let routes: Vec<_> = db
+        .search_nodes("name:GET*", 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == NodeKind::Route)
+        .collect();
+    assert!(
+        routes.iter().any(|r| r.name.contains("users/")),
+        "expected route name to contain 'users/', got {:?}",
+        routes.iter().map(|r| &r.name).collect::<Vec<_>>()
+    );
+    assert!(count_routes(&db) >= 2);
 }
 
 #[test]
@@ -145,22 +205,21 @@ fn rails_detect_returns_true_when_routes_rb_present() {
 
 #[test]
 fn rails_resolves_restful_action() {
-    let (_tmp, db) = open_db();
-    // routes.rb must exist for Rails to be active.
+    let (tmp, db) = open_db();
+    let dir = tmp.path().join("config");
+    fs::create_dir_all(&dir).unwrap();
+    let routes_file = dir.join("routes.rb");
+    fs::write(
+        &routes_file,
+        "Rails.application.routes.draw do\n  get '/health' => 'system#health'\n  post '/login', to: 'sessions#create'\n  resources :users\nend\n",
+    )
+    .unwrap();
+    let p = routes_file.to_str().unwrap().replace('\\', "/");
     db.upsert_node(&mk_node(
         "rt",
         NodeKind::Module,
         "routes",
-        "config/routes.rb",
-        Language::Ruby,
-    ))
-    .unwrap();
-    // A RESTful controller action named `index` in a controller file.
-    db.upsert_node(&mk_node(
-        "action1",
-        NodeKind::Method,
-        "index",
-        "app/controllers/users_controller.rb",
+        &p,
         Language::Ruby,
     ))
     .unwrap();
@@ -168,11 +227,25 @@ fn rails_resolves_restful_action() {
     let r = RailsResolver;
     assert!(r.detect(&db));
     let written = r.resolve(&db).unwrap();
-    assert!(written >= 1, "expected at least one route edge");
+    // 2 literal + 7 resources = 9
+    assert!(written >= 9, "expected >=9 route edges, got {written}");
 
-    let edges = db.edges_from("action1").unwrap();
+    let edges = db.edges_from("rt").unwrap();
     assert!(edges.iter().any(|e| e.kind == EdgeKind::References));
-    assert!(count_routes(&db) >= 1);
+    let routes: Vec<_> = db
+        .search_nodes("name:GET*", 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == NodeKind::Route)
+        .collect();
+    assert!(
+        routes.iter().any(|r| r.name == "GET /health"),
+        "expected GET /health, got {:?}",
+        routes.iter().map(|r| &r.name).collect::<Vec<_>>()
+    );
+    assert!(routes.iter().any(|r| r.name == "GET /users"));
+    assert!(routes.iter().any(|r| r.name == "GET /users/:id"));
+    assert!(count_routes(&db) >= 9);
 }
 
 // ---- FastAPI ----

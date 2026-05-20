@@ -3,6 +3,125 @@
 All notable changes to the Rust rewrite of CodeGraph. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-05-20
+
+### Added
+
+**R4 — Call-edge extraction for Rust, Python, Go.** Until now,
+`codegraph_callers` / `_callees` / `_impact` returned empty results on
+native-language projects: the extractors emitted declarations and
+imports but nothing emitted `Calls` edges. The graph traversal tools
+were effectively non-functional, and the `impact-analysis` skill made
+promises the engine could not keep.
+
+- **Per-language call-site extraction.** Each of the three extractors
+  now captures every `call_expression` (Rust `call_expression`, Python
+  `call`, Go `call_expression`) inside a function/method body and
+  records the callee identifier plus the enclosing function id. Method
+  calls (`a.b.c()` / `self.foo()`) keep the final identifier as the
+  callee name.
+- **Resolver pass: `resolve_calls`.** Sibling to `resolve_imports`.
+  For each pending call-site, it uses the existing `NameMatcher`
+  ranking (same-dir > shared-prefix > anywhere) to pick the best
+  `Function`/`Method` target, then writes a `Calls` edge with
+  `Provenance::Heuristic`. Idempotent. Unresolvable calls (external
+  crates, stdlib, etc.) leave no edge — we never write `Calls` to
+  nowhere.
+- **Wired into `cmd_index` (auto-resolve), `cmd_resolve` (CLI), and
+  the `codegraph_resolve` MCP tool.** `_callers` now returns real
+  callers immediately after `codegraph-rust index`.
+- **Wire schema is unchanged.** Call-sites piggy-back on the existing
+  `unresolved_refs` table (`reference_kind = 'call'`) rather than
+  introducing a new `NodeKind` — the latter would have broken the
+  22-variant TS contract test at `codegraph-core/tests/node_kind.rs`.
+  After `resolve_calls` writes its edges, it clears every call-site
+  row, so `unresolved_refs` never accumulates between runs.
+
+Edge counts on the codegraph-rs repo itself (116 files, 1852 nodes):
+**1957 new `Calls` edges** resolved on a fresh `codegraph-rust index`
+(0.3.0) versus 0 on 0.2.5. Total edges: 2081.
+
+### Tests
+
+- New `crates/codegraph-resolve/tests/calls_{rust,python,go}.rs`
+  end-to-end suites that extract real source, resolve, and assert
+  both direction of `GraphQuery::callers` / `callees`. Negative
+  tests cover external-crate calls and idempotency.
+
+### Notes
+
+- Call sites in top-level / module-level scope (Python module body,
+  Rust `static` initialisers, Go `init()` is fine but free-standing
+  call statements outside functions are skipped) carry no enclosing
+  function id and are dropped during extraction. This is by design —
+  there is no source node for the `Calls` edge.
+- Java/C/C++/C#/PHP/Ruby/Swift/Kotlin/Dart/Scala/Pascal call-edge
+  extraction is deliberately deferred to v0.3.1 to keep this change
+  reviewable.
+
+### Fixed (parity-audit corrections)
+
+A read-only parity audit between `codegraph-rs` and the TypeScript
+reference (`codegraph/src/`) — see `PARITY_AUDIT.md` — surfaced two
+PHASE_REPORT marketing claims that didn't hold up. Both are closed here.
+
+- **B1 — Express / Django / Rails resolvers now source-scan instead
+  of guessing from graph heuristics.** PHASE_REPORT advertised "13
+  framework resolvers with full TS parity", but Express, Django, and
+  Rails fell back to ranking indexed handler nodes by name-prefix
+  instead of reading the file to extract literal `app.get('/users',
+  ...)`, `path('users/', view)`, or `get '/path' => …` route paths
+  the way TS does. Now:
+  - **Express** regex-scans `(app|router).(get|post|put|patch|delete|all|use)('/path', …)`.
+  - **Django** regex-scans `path|re_path|url('literal', …)`.
+  - **Rails** regex-scans `<method> '/path' => …` AND `resources :foo`
+    (fans out into the 7 standard REST routes).
+  - All three now skip handlers whose source isn't readable rather
+    than falling back to graph-only output, which avoids the old
+    false-positive when test fixtures contain framework idioms as
+    string literals.
+  - `is_routes_rb` widened so a Ruby module living in a `routes.rb`
+    file (which the Rails extractor reports as a `Module` node, not
+    a `Method`) is still picked up.
+  - 28/28 framework tests pass; fixtures rewritten to use on-disk
+    tempfile sources so the new source-text path is actually
+    exercised.
+- **B2 — Vue / Svelte / Liquid extractors now populate enrichment
+  fields.** PHASE_REPORT counted these three template formats in the
+  "field enrichment for 15 languages" total, but their Rust
+  extractors only emitted bare declaration nodes — no `signature`,
+  no `docstring`, no `visibility`. Now:
+  - **Vue** Component node carries `signature` (first `<template …>`
+    opening tag), `docstring` (leading `<!-- … -->`), `visibility`
+    (`Public`).
+  - **Svelte** Component node carries `signature` (first `<script …>`
+    opening tag), `docstring` (leading HTML comment), `visibility`.
+  - **Liquid** Component node carries `signature` (first non-empty
+    line), `docstring` (leading `{% comment %}…{% endcomment %}`
+    block), `visibility`. Import nodes additionally pick up an
+    immediately-preceding `{% comment %}` block as docstring.
+  - Three new `*_has_enrichment_fields` tests lock the populated
+    fields.
+  - Script-derived nodes inside Vue/Svelte SFCs continue to inherit
+    the inner TypeScript extractor's full enrichment surface
+    (decorators / type_parameters / etc.) — only the wrapping
+    Component/template-side nodes had been bare before.
+
+### Parity status (audit verdict)
+
+Before v0.3.0: ~80–85% of TS feature surface. After v0.3.0:
+~92–95%. Remaining gaps (now documented in `PHASE_REPORT.md → Honest
+open items`):
+
+- Inheritance edges (`Extends` / `Implements`) — no extractor populates
+  them on either side of the new R4 baseline.
+- Call extraction for 11 more languages (Java/C/C++/C#/PHP/Ruby/Swift/
+  Kotlin/Dart/Scala/Pascal) — deferred to v0.3.1.
+- No Delphi DFM extractor.
+- No React / Vue route resolvers (the framework-level ones, not the
+  SFC component extraction).
+- No MCP `_explore` tool.
+
 ## [0.2.5] - 2026-05-20
 
 ### Added

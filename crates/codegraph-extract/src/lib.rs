@@ -29,9 +29,31 @@ pub struct ExtractInput<'a> {
     pub language: Language,
 }
 
+/// A call-site discovered by an extractor.
+///
+/// Call sites are *not* nodes in the wire-compatible graph schema (the
+/// TS reference has exactly 22 NodeKinds and we must match them — see
+/// `codegraph-core/tests/node_kind.rs`). Instead they're persisted as
+/// rows in the `unresolved_refs` table with `reference_kind = "call"`,
+/// and `codegraph-resolve::resolve_calls` later binds them to target
+/// nodes via name-matching and writes `Calls` edges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallSite {
+    /// Pre-computed id of the enclosing function/method (the source of
+    /// the eventual Calls edge). Empty string for top-level / module
+    /// level calls — those are dropped by the resolver.
+    pub enclosing_id: String,
+    /// Callee identifier (e.g. `foo` from `foo(x)`, `bar` from `a.bar()`).
+    pub name: String,
+    pub file_path: String,
+    pub start_line: u32,
+    pub start_column: u32,
+}
+
 #[derive(Debug, Default)]
 pub struct ExtractResult {
     pub nodes: Vec<Node>,
+    pub call_sites: Vec<CallSite>,
 }
 
 pub fn extract_source(input: ExtractInput<'_>) -> Result<ExtractResult> {
@@ -60,7 +82,7 @@ pub fn extract_source(input: ExtractInput<'_>) -> Result<ExtractResult> {
 }
 
 /// Deterministic node id: sha256(file_path || "::" || qualified_name)[..16].
-pub(crate) fn node_id(file_path: &str, qualified_name: &str) -> String {
+pub fn node_id(file_path: &str, qualified_name: &str) -> String {
     let mut h = Sha256::new();
     h.update(file_path.as_bytes());
     h.update(b"::");

@@ -41,6 +41,32 @@ fn emits_component_node_for_file() {
 }
 
 #[test]
+fn component_node_has_enrichment_fields() {
+    let src = "<!-- The widget that does the thing -->\n\
+               <template><p>x</p></template>\n\
+               <script>function f() {}</script>\n";
+    let r = extract_vue("MyWidget.vue", src);
+    let comp = r
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Component)
+        .expect("component node");
+    assert!(
+        comp.signature
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("<template"),
+        "want signature starting with <template, got {:?}",
+        comp.signature
+    );
+    assert_eq!(
+        comp.docstring.as_deref(),
+        Some("The widget that does the thing")
+    );
+    assert_eq!(comp.visibility, Some(codegraph_core::Visibility::Public));
+}
+
+#[test]
 fn handles_empty_template() {
     // No <script>, just template -- still emits component node, doesn't crash.
     let r = extract_vue("Empty.vue", "<template></template>\n");

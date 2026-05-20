@@ -110,6 +110,67 @@ fn list_import_nodes(db: &Database) -> Result<Vec<codegraph_core::Node>> {
         .collect())
 }
 
+/// Walk every pending call-site (extractor-emitted, `reference_kind =
+/// 'call'` in `unresolved_refs`), pick the best Function/Method target by
+/// name + path proximity, and write a `Calls` edge. Idempotent —
+/// existing edges are skipped.
+///
+/// Returns the number of *new* edges written. After the pass completes
+/// it clears every call-site row so re-running on an unchanged DB is a
+/// no-op (calls are an extraction artifact, not part of the queryable
+/// graph).
+pub fn resolve_calls(db: &Database) -> Result<usize> {
+    let sites = db.list_call_sites()?;
+    let mut written = 0usize;
+
+    for site in &sites {
+        // Sanity: the enclosing node must still exist (the file may
+        // have been deleted between extraction and resolution).
+        if db.get_node(&site.from_node_id)?.is_none() {
+            continue;
+        }
+
+        let matcher = NameMatcher::new(db);
+        let candidates = matcher.find(&site.file_path, &site.name, 8)?;
+        // Calls only resolve to Function or Method. Drop self-matches
+        // (a function calling something named the same as itself in the
+        // same file) — those are usually recursion, which we DO want,
+        // but the heuristic can't distinguish recursion from a stray
+        // local variable shadow. Allow it: NameMatcher already filters
+        // by `name == target_name` exact match.
+        let best = candidates.into_iter().find(|c| {
+            matches!(c.node.kind, NodeKind::Function | NodeKind::Method)
+                && c.node.id != site.from_node_id
+        });
+        let Some(best) = best else {
+            continue;
+        };
+
+        if edge_exists(db, &site.from_node_id, &best.node.id, EdgeKind::Calls)? {
+            continue;
+        }
+
+        let edge = Edge {
+            source: site.from_node_id.clone(),
+            target: best.node.id.clone(),
+            kind: EdgeKind::Calls,
+            metadata: None,
+            line: Some(site.line),
+            column: Some(site.col),
+            provenance: Some(Provenance::Heuristic),
+        };
+        db.upsert_edge(&edge)?;
+        written += 1;
+    }
+
+    // Clear regardless of how many we resolved — leaving rows behind
+    // would cause repeated re-resolution attempts on every call and
+    // grow the `unresolved_refs` table without bound.
+    db.clear_call_sites()?;
+
+    Ok(written)
+}
+
 fn edge_exists(db: &Database, source: &str, target: &str, kind: EdgeKind) -> Result<bool> {
     let edges = db.edges_from(source)?;
     Ok(edges

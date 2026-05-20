@@ -8,7 +8,7 @@ use tree_sitter::{Node as TsNode, Parser, Tree};
 /// Parse a fragment of TypeScript source and append discovered function/class/
 /// interface/enum/type-alias nodes to `out`. Line numbers in emitted nodes are
 /// shifted by `line_offset` (0-based, i.e. the line in the host file where the
-/// fragment's first line lives — 0 = no shift).
+/// fragment's first line lives ??0 = no shift).
 ///
 /// Used by SFC-style extractors (Svelte/Vue) that pull `<script>` block bodies
 /// out via regex and want them parsed as TypeScript.
@@ -59,7 +59,10 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
     let mut nodes = Vec::new();
     let bytes = input.source.as_bytes();
     walk(tree.root_node(), bytes, input, None, &mut nodes);
-    Ok(ExtractResult { nodes })
+    Ok(ExtractResult {
+        nodes,
+        ..Default::default()
+    })
 }
 
 fn walk(

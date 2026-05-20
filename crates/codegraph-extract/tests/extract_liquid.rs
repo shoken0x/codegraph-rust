@@ -38,6 +38,35 @@ fn extracts_render_as_import() {
 }
 
 #[test]
+fn component_and_import_carry_enrichment() {
+    let src = "{% comment %}Top-level template doc{% endcomment %}\n\
+               <div>\n\
+               {% comment %}Reusable header{% endcomment %}\n\
+               {% include \"header\" %}\n\
+               </div>\n";
+    let r = extract_liquid("layouts/page.liquid", src);
+    let comp = r
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Component)
+        .expect("component node");
+    assert_eq!(comp.docstring.as_deref(), Some("Top-level template doc"));
+    assert!(comp.signature.is_some(), "component should have signature");
+    assert_eq!(comp.visibility, Some(codegraph_core::Visibility::Public));
+
+    let imp = r
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Import && n.name == "header")
+        .expect("import header");
+    assert!(
+        imp.signature.as_deref().unwrap_or("").contains("include"),
+        "import signature should contain literal include tag"
+    );
+    assert_eq!(imp.docstring.as_deref(), Some("Reusable header"));
+}
+
+#[test]
 fn emits_component_node() {
     let r = extract_liquid("snippets/footer.liquid", "<footer>© Acme</footer>\n");
     let comp = r

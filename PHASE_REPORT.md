@@ -178,6 +178,58 @@ codegraph uninstall reverse install
 
 ## Honest open items
 
+> **2026-05-20 update — parity audit corrections.** A read-only diff
+> of `codegraph-rs` against the TS reference (`codegraph/src/`) found
+> two earlier claims in this document that didn't hold up. They're
+> now corrected here, and PARITY_AUDIT.md captures the full
+> ground-truth diff with file + line cites.
+
+0a. **Framework resolvers — only 10/13 actually source-scan.**
+    Earlier wording in this document implied "full TS parity" with
+    "real source-text scanning" for all 13 resolvers. The audit
+    showed **Express, Django, Rails** fell back to graph-only
+    heuristics: they ranked indexed handler nodes by name-prefix
+    rather than reading the file to extract literal `app.get("/users",
+    ...)` route paths the way the TS resolvers do. v0.3.0 closes
+    this — see the v0.3.0 B workstream.
+
+0b. **Field enrichment — Vue / Svelte / Liquid were counted but not
+    enriched.** The "15 languages with enrichment" figure included
+    these three template formats; in practice their Rust extractors
+    only emitted declaration nodes and never populated docstring /
+    signature / decorators / visibility / type_parameters. Counted
+    them anyway because TS does some of those, but our Rust side
+    didn't. v0.3.0 closes this for the fields that semantically
+    apply (templates have no decorators, no visibility — but they
+    can have a signature from the `<script>` block and a docstring
+    from a leading comment).
+
+0c. **Call edges only emitted for Rust language.** v0.2.5 had call
+    extraction working for `.rs` files only; TS / Python / Go /
+    Java / C# / C / C++ / PHP / Ruby / Swift / Kotlin / Scala all
+    extracted declarations but no call sites, so `_callers` /
+    `_callees` / `_impact` returned empty on those languages. v0.3.0
+    R4 expands this to Python and Go, deferring the rest.
+
+0d. **Inheritance edges (`Extends` / `Implements`) — zero extractors
+    populate them.** Both EdgeKinds exist in `codegraph-core`; no
+    Rust extractor has ever written one. The TS reference does this
+    for TS / Python / Rust / Swift / PHP / Java / C#. Still open
+    after v0.3.0.
+
+0e. **No Delphi DFM extractor.** TS ships `dfm-extractor.ts`; Rust
+    has no equivalent crate. Low priority — Delphi is uncommon in
+    the target user base.
+
+0f. **No React / Vue route resolvers.** TS ships `react.ts` and
+    `vue.ts` framework resolvers; Rust has neither. Low priority
+    until a user opens an issue.
+
+0g. **No MCP `_explore` tool.** TS exposes one; Rust ships 10 tools
+    but not this graph-exploration variant. Open question whether
+    Skill-driven calls (codebase-orientation) already cover the
+    workflow `_explore` was meant for.
+
 1. **Cross-runtime golden-file diff**: harness exists (`codegraph-diff`) and
    `codegraph diff` CLI works, but no CI job yet runs TS + Rust against the
    same repo and compares.

@@ -17,7 +17,10 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
     let mut nodes = Vec::new();
     let bytes = input.source.as_bytes();
     walk(tree.root_node(), bytes, input, None, &mut nodes);
-    Ok(ExtractResult { nodes })
+    Ok(ExtractResult {
+        nodes,
+        ..Default::default()
+    })
 }
 
 fn walk(
@@ -162,7 +165,7 @@ fn cs_visibility(node: TsNode, src: &[u8]) -> Visibility {
         }
     }
     // C# default for class members is private; default for top-level types is internal.
-    // Use Internal as a safe default — matches Java behavior.
+    // Use Internal as a safe default ??matches Java behavior.
     Visibility::Internal
 }
 

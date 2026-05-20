@@ -18,7 +18,10 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
     let mut nodes = Vec::new();
     let bytes = input.source.as_bytes();
     walk(tree.root_node(), bytes, input, None, &mut nodes);
-    Ok(ExtractResult { nodes })
+    Ok(ExtractResult {
+        nodes,
+        ..Default::default()
+    })
 }
 
 fn walk(
@@ -29,7 +32,7 @@ fn walk(
     out: &mut Vec<Node>,
 ) {
     // In alex-pinkus/tree-sitter-swift, `class_declaration` covers
-    // class/struct/enum/actor/extension — distinguished by the
+    // class/struct/enum/actor/extension ??distinguished by the
     // `declaration_kind` field. `protocol_declaration` is separate.
     // `function_declaration` covers funcs and methods.
     let kind = match node.kind() {
@@ -138,7 +141,7 @@ fn swift_docstring(node: TsNode, src: &[u8]) -> Option<String> {
 }
 
 /// Signature: from the start of the declaration (skipping leading `modifiers`
-/// attributes is unnecessary — we want them in the sig). End before `body`.
+/// attributes is unnecessary ??we want them in the sig). End before `body`.
 fn swift_signature(node: TsNode, src: &[u8]) -> Option<String> {
     // Skip the `modifiers` child *only* for the attribute-only portion: we keep
     // visibility/function modifiers in the signature. The cleanest approach is
@@ -162,7 +165,7 @@ fn swift_signature(node: TsNode, src: &[u8]) -> Option<String> {
         if let Some(s) = sig_start {
             start = s;
         } else {
-            // modifiers had only attributes — skip past them entirely
+            // modifiers had only attributes ??skip past them entirely
             start = mods.end_byte();
             // also skip following whitespace
             while start < src.len()

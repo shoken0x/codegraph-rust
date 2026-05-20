@@ -130,6 +130,7 @@ pub(crate) fn list_all_nodes(db: &Database) -> Result<Vec<codegraph_core::Node>>
 /// Shared helper: write one `Route` node + one `References` edge from
 /// `handler` to the new route, unless an equivalent edge already
 /// exists. Returns `true` iff a new edge was written.
+#[allow(dead_code)]
 pub(crate) fn emit_route(
     db: &Database,
     handler: &codegraph_core::Node,

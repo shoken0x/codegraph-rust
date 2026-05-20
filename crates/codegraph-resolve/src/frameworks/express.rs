@@ -1,22 +1,35 @@
-//! Express.js route resolver (MVP).
+//! Express.js route resolver.
 //!
 //! ## Heuristic
 //!
-//! Express handlers in real codebases live in JS/TS files and are
-//! registered with `app.get(...)` / `router.post(...)` calls. Without
-//! source-text scanning (see `mod.rs` for why) we approximate this by
-//! looking at function/method nodes whose **name** begins with an
-//! HTTP verb (`get`, `post`, `put`, `delete`, `patch`) — e.g.
-//! `getUsers`, `postLogin` — in a JS/TS file.
+//! Detection identifies JS/TS function/method nodes whose name begins
+//! with an HTTP verb (`getUsers`, `postLogin`, …) — those are the
+//! candidate handler files. This matches the historical Rust behaviour
+//! and is cheap because it operates on indexed nodes only.
 //!
-//! False positives are possible (a method called `getById` on a
-//! non-Express class will still match) but they're cheap and the
-//! emitted `Route` node is clearly labelled with the framework name
-//! so downstream consumers can filter.
+//! Resolution reads each candidate file's source and regex-scans for
+//! Express's literal route-registration syntax:
+//!
+//! ```js
+//! app.get('/users', handler);
+//! router.post("/items", handler);
+//! ```
+//!
+//! Matching verbs: `get|post|put|patch|delete|all|use`. Both single and
+//! double quotes are accepted. One `Route` node is emitted per literal
+//! match, disambiguated by byte offset so multiple routes in one file
+//! don't collide on the synthetic route id.
+//!
+//! If the source file is unreachable (missing on disk or filtered by
+//! [`super::is_test_path`]), the handler is silently skipped — we do
+//! not fall back to name-based heuristics, which were the source of
+//! prior false positives.
 
-use super::{emit_route, list_all_nodes, FrameworkResolver};
+use super::{emit_route_with_suffix, list_all_nodes, read_source, FrameworkResolver};
 use codegraph_core::{Language, Node, NodeKind};
 use codegraph_db::{Database, Result};
+use regex::Regex;
+use std::sync::OnceLock;
 
 pub struct ExpressResolver;
 
@@ -40,47 +53,17 @@ fn is_handler_node(n: &Node) -> bool {
     HTTP_VERBS.iter().any(|verb| lower.starts_with(verb))
 }
 
-/// Pull the HTTP method out of a handler name like `getUsers` -> `GET`.
-fn method_for(name: &str) -> &'static str {
-    let lower = name.to_ascii_lowercase();
-    for verb in HTTP_VERBS {
-        if lower.starts_with(verb) {
-            return match *verb {
-                "get" => "GET",
-                "post" => "POST",
-                "put" => "PUT",
-                "delete" => "DELETE",
-                "patch" => "PATCH",
-                _ => "GET",
-            };
-        }
-    }
-    "GET"
-}
-
-/// Path guess from `getUsers` / `routes/users.ts` -> `/users`.
-fn path_for(handler: &Node) -> String {
-    // Prefer the basename of the containing file, which in idiomatic
-    // Express layouts is the resource name (`routes/users.ts`).
-    let file = handler.file_path.replace('\\', "/");
-    let base = file
-        .rsplit('/')
-        .next()
-        .and_then(|s| s.strip_suffix(".ts").or_else(|| s.strip_suffix(".js")))
-        .unwrap_or("");
-    if !base.is_empty() && base != "index" {
-        return format!("/{base}");
-    }
-    // Fallback: strip verb prefix from the handler name.
-    let lower = handler.name.to_ascii_lowercase();
-    for verb in HTTP_VERBS {
-        if let Some(rest) = lower.strip_prefix(verb) {
-            if !rest.is_empty() {
-                return format!("/{rest}");
-            }
-        }
-    }
-    "/".to_string()
+/// Mirror of the TS reference regex in
+/// `codegraph/src/resolution/frameworks/express.ts`:
+/// `(app|router).METHOD('/path', handler)`.
+fn route_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"\b(?:app|router)\.(get|post|put|patch|delete|all|use)\s*\(\s*['"]([^'"]+)['"]"#,
+        )
+        .unwrap()
+    })
 }
 
 impl FrameworkResolver for ExpressResolver {
@@ -98,9 +81,30 @@ impl FrameworkResolver for ExpressResolver {
     fn resolve(&self, db: &Database) -> Result<usize> {
         let nodes = list_all_nodes(db)?;
         let mut written = 0usize;
-        for n in nodes.iter().filter(|n| is_handler_node(n)) {
-            if emit_route(db, n, self.name(), method_for(&n.name), &path_for(n))? {
-                written += 1;
+        // Dedupe candidate files so we don't re-scan the same source
+        // once per handler living in it — multiple handler nodes in
+        // one file are the common case.
+        let mut seen_files: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for handler in nodes.iter().filter(|n| is_handler_node(n)) {
+            if !seen_files.insert(handler.file_path.clone()) {
+                continue;
+            }
+            let Some(src) = read_source(&handler.file_path) else {
+                // No source = no literal routes. Per the v0.3.0 spec
+                // we DO NOT fall back to graph-only heuristics.
+                continue;
+            };
+            for caps in route_re().captures_iter(&src) {
+                let method = caps.get(1).unwrap().as_str().to_ascii_uppercase();
+                let path = caps.get(2).unwrap().as_str();
+                if method == "USE" && !path.starts_with('/') {
+                    // Mirrors the TS resolver: `app.use("logger")` etc.
+                    continue;
+                }
+                let suffix = format!("src-{}", caps.get(0).unwrap().start());
+                if emit_route_with_suffix(db, handler, self.name(), &method, path, &suffix)? {
+                    written += 1;
+                }
             }
         }
         Ok(written)

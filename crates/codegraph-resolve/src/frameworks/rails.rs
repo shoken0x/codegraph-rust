@@ -1,78 +1,73 @@
-//! Rails route resolver (MVP).
+//! Rails route resolver.
 //!
 //! ## Heuristic
 //!
-//! Rails projects are identified by the presence of
-//! `config/routes.rb` in the indexed nodes. Handlers are any Ruby
-//! `Method` node living under `app/controllers/` whose name matches
-//! one of the seven canonical RESTful actions
-//! (`index`, `show`, `new`, `create`, `edit`, `update`, `destroy`).
+//! Rails projects are identified by the presence of a
+//! `config/routes.rb` file in the indexed nodes. Resolution reads that
+//! file (or files — a project can have multiple) and regex-scans for:
 //!
-//! As with the other framework resolvers (see `mod.rs`), we can't
-//! reach the raw source to harvest exact route paths, so the emitted
-//! `Route` node guesses a path from the controller filename
-//! (`users_controller.rb` -> `/users`) and the action name.
+//! 1. Literal route DSL: `get '/path' => 'ctrl#action'` /
+//!    `post '/path', to: 'ctrl#action'`. Verbs: get|post|put|patch|
+//!    delete|match.
+//! 2. RESTful resource declarations: `resources :users` /
+//!    `resource :session`. Each `resources` declaration fans out into
+//!    the seven canonical REST routes.
+//!
+//! One `Route` node is emitted per literal/synthesised match. If the
+//! routes file is unreachable the handler is silently skipped — no
+//! fallback to graph-only heuristics.
+//!
+//! Deferred (matches the TS reference behaviour): `namespace`,
+//! `scope`, `member`, `collection`, `concern`, and nested `resources`
+//! blocks are not yet honoured. Paths are emitted as the declared
+//! resource literal, without the parent namespace prefix.
 
-use super::{emit_route, list_all_nodes, FrameworkResolver};
-use codegraph_core::{Language, Node, NodeKind};
+use super::{emit_route_with_suffix, list_all_nodes, read_source, FrameworkResolver};
+use codegraph_core::{Language, Node};
 use codegraph_db::{Database, Result};
+use regex::Regex;
+use std::sync::OnceLock;
 
 pub struct RailsResolver;
 
-const RESTFUL_ACTIONS: &[&str] = &[
-    "index", "show", "new", "create", "edit", "update", "destroy",
-];
+fn is_routes_rb(file_path: &str) -> bool {
+    let p = file_path.replace('\\', "/");
+    p == "config/routes.rb" || p.ends_with("/config/routes.rb")
+}
 
-fn has_routes_rb(nodes: &[Node]) -> bool {
-    nodes.iter().any(|n| {
-        let p = n.file_path.replace('\\', "/");
-        p == "config/routes.rb" || p.ends_with("/config/routes.rb")
+fn is_handler_node(n: &Node) -> bool {
+    n.language == Language::Ruby && is_routes_rb(&n.file_path)
+}
+
+/// Literal verbed routes: `get '/path' => 'ctrl#action'` /
+/// `post '/path', to: 'ctrl#action'`. Mirrors the TS reference in
+/// `codegraph/src/resolution/frameworks/ruby.ts`.
+fn literal_route_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"\b(get|post|put|patch|delete|match)\s+['"]([^'"]+)['"]"#).unwrap()
     })
 }
 
-fn is_controller_action(n: &Node) -> bool {
-    if n.language != Language::Ruby {
-        return false;
-    }
-    if n.kind != NodeKind::Method {
-        return false;
-    }
-    let p = n.file_path.replace('\\', "/");
-    if !p.contains("app/controllers/") {
-        return false;
-    }
-    RESTFUL_ACTIONS.iter().any(|a| *a == n.name)
+/// `resources :users` / `resource :session`.
+fn resources_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"\b(resources?)\s+:(\w+)"#).unwrap())
 }
 
-fn method_for(action: &str) -> &'static str {
-    match action {
-        "index" | "show" | "new" | "edit" => "GET",
-        "create" => "POST",
-        "update" => "PATCH",
-        "destroy" => "DELETE",
-        _ => "GET",
-    }
-}
-
-fn resource_for(handler: &Node) -> String {
-    let p = handler.file_path.replace('\\', "/");
-    let base = p
-        .rsplit('/')
-        .next()
-        .and_then(|s| s.strip_suffix(".rb"))
-        .unwrap_or("");
-    base.strip_suffix("_controller").unwrap_or(base).to_string()
-}
-
-fn path_for(handler: &Node) -> String {
-    let resource = resource_for(handler);
-    match handler.name.as_str() {
-        "index" | "create" => format!("/{resource}"),
-        "new" => format!("/{resource}/new"),
-        "show" | "update" | "destroy" => format!("/{resource}/:id"),
-        "edit" => format!("/{resource}/:id/edit"),
-        _ => format!("/{resource}"),
-    }
+/// Seven canonical REST routes for a given `resources :foo` block.
+/// `resource :foo` (singular) drops the index/id pluralisation but we
+/// keep the same shape — TS reference handles them identically.
+fn rest_routes(resource: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("GET", format!("/{resource}")),
+        ("GET", format!("/{resource}/new")),
+        ("POST", format!("/{resource}")),
+        ("GET", format!("/{resource}/:id")),
+        ("GET", format!("/{resource}/:id/edit")),
+        ("PATCH", format!("/{resource}/:id")),
+        ("DELETE", format!("/{resource}/:id")),
+    ]
 }
 
 impl FrameworkResolver for RailsResolver {
@@ -84,15 +79,39 @@ impl FrameworkResolver for RailsResolver {
         let Ok(nodes) = list_all_nodes(db) else {
             return false;
         };
-        has_routes_rb(&nodes)
+        nodes.iter().any(|n| is_routes_rb(&n.file_path))
     }
 
     fn resolve(&self, db: &Database) -> Result<usize> {
         let nodes = list_all_nodes(db)?;
         let mut written = 0usize;
-        for n in nodes.iter().filter(|n| is_controller_action(n)) {
-            if emit_route(db, n, self.name(), method_for(&n.name), &path_for(n))? {
-                written += 1;
+        let mut seen_files: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for handler in nodes.iter().filter(|n| is_handler_node(n)) {
+            if !seen_files.insert(handler.file_path.clone()) {
+                continue;
+            }
+            let Some(src) = read_source(&handler.file_path) else {
+                continue;
+            };
+            // 1) Literal verbed routes
+            for caps in literal_route_re().captures_iter(&src) {
+                let method = caps.get(1).unwrap().as_str().to_ascii_uppercase();
+                let path = caps.get(2).unwrap().as_str();
+                let suffix = format!("lit-{}", caps.get(0).unwrap().start());
+                if emit_route_with_suffix(db, handler, self.name(), &method, path, &suffix)? {
+                    written += 1;
+                }
+            }
+            // 2) `resources :users` -> seven REST routes
+            for caps in resources_re().captures_iter(&src) {
+                let resource = caps.get(2).unwrap().as_str();
+                let base_offset = caps.get(0).unwrap().start();
+                for (i, (method, path)) in rest_routes(resource).into_iter().enumerate() {
+                    let suffix = format!("res-{base_offset}-{i}");
+                    if emit_route_with_suffix(db, handler, self.name(), method, &path, &suffix)? {
+                        written += 1;
+                    }
+                }
             }
         }
         Ok(written)

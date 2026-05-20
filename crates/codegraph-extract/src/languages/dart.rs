@@ -23,7 +23,10 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
     let mut nodes = Vec::new();
     let bytes = input.source.as_bytes();
     walk(tree.root_node(), bytes, input, None, false, &mut nodes);
-    Ok(ExtractResult { nodes })
+    Ok(ExtractResult {
+        nodes,
+        ..Default::default()
+    })
 }
 
 fn walk(
@@ -131,7 +134,7 @@ fn enclosing_decl(node: TsNode) -> Option<TsNode> {
         match cur.kind() {
             "function_declaration" | "method_declaration" | "class_member" => {
                 let parent = cur.parent();
-                // class_member just wraps method_declaration — keep climbing.
+                // class_member just wraps method_declaration ??keep climbing.
                 if cur.kind() == "class_member" {
                     return Some(cur);
                 }

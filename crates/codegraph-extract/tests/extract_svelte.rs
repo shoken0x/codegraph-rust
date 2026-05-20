@@ -38,6 +38,31 @@ fn emits_component_node_for_file() {
 }
 
 #[test]
+fn component_node_has_enrichment_fields() {
+    let src = "<!-- A nicely-documented component. -->\n\
+               <script lang=\"ts\">\nfunction f() {}\n</script>\n<p>hi</p>\n";
+    let r = extract_svelte("Doc.svelte", src);
+    let comp = r
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Component)
+        .expect("component node");
+    assert!(
+        comp.signature
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("<script"),
+        "want signature starting with <script, got {:?}",
+        comp.signature
+    );
+    assert_eq!(
+        comp.docstring.as_deref(),
+        Some("A nicely-documented component.")
+    );
+    assert_eq!(comp.visibility, Some(codegraph_core::Visibility::Public));
+}
+
+#[test]
 fn handles_lang_ts_attribute() {
     let src = "<script lang=\"ts\">\nfunction typed(): number { return 1; }\n</script>\n";
     let r = extract_svelte("Typed.svelte", src);

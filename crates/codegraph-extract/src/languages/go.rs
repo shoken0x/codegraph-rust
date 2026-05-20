@@ -1,6 +1,6 @@
 //! Go extractor.
 
-use crate::{node_id, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, Result};
 use codegraph_core::{Node, NodeKind, Visibility};
 use tree_sitter::{Node as TsNode, Parser};
 
@@ -15,38 +15,62 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
             path: input.path.to_string(),
         })?;
     let mut nodes = Vec::new();
+    let mut call_sites = Vec::new();
     let bytes = input.source.as_bytes();
     let mut import_counter: u32 = 0;
     walk(
         tree.root_node(),
         bytes,
         input,
+        None,
         &mut import_counter,
         &mut nodes,
+        &mut call_sites,
     );
-    Ok(ExtractResult { nodes })
+    Ok(ExtractResult { nodes, call_sites })
 }
 
 fn walk(
     node: TsNode,
     src: &[u8],
     input: &ExtractInput<'_>,
+    enclosing_id: Option<&str>,
     import_counter: &mut u32,
     out: &mut Vec<Node>,
+    calls: &mut Vec<CallSite>,
 ) {
+    let mut next_enclosing: Option<String> = enclosing_id.map(|s| s.to_string());
     match node.kind() {
         "function_declaration" => {
             if let Some(name) = name_of(node, src) {
-                push(input, name, name, NodeKind::Function, node, src, out);
+                let id = push(input, name, name, NodeKind::Function, node, src, out);
+                next_enclosing = Some(id);
             }
         }
         "method_declaration" => {
             if let Some(name) = name_of(node, src) {
-                push(input, name, name, NodeKind::Method, node, src, out);
+                let id = push(input, name, name, NodeKind::Method, node, src, out);
+                next_enclosing = Some(id);
             }
         }
         "import_spec" => {
             emit_go_import(node, src, input, import_counter, out);
+        }
+        "call_expression" => {
+            if let Some(enc) = enclosing_id {
+                if let Some(fn_node) = node.child_by_field_name("function") {
+                    if let Some(name) = go_callee_name(fn_node, src) {
+                        let start = node.start_position();
+                        calls.push(CallSite {
+                            enclosing_id: enc.to_string(),
+                            name,
+                            file_path: input.path.to_string(),
+                            start_line: (start.row as u32) + 1,
+                            start_column: start.column as u32,
+                        });
+                    }
+                }
+            }
         }
         "type_spec" => {
             // type_spec: name, then a type child (struct_type / interface_type / ...).
@@ -69,7 +93,32 @@ fn walk(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, src, input, import_counter, out);
+        walk(
+            child,
+            src,
+            input,
+            next_enclosing.as_deref(),
+            import_counter,
+            out,
+            calls,
+        );
+    }
+}
+
+/// Extract callee identifier from a Go `call_expression`'s function field.
+/// `foo()` → `foo`. `pkg.Foo()` → `Foo`. `recv.Method()` → `Method`.
+fn go_callee_name(node: TsNode, src: &[u8]) -> Option<String> {
+    match node.kind() {
+        "identifier" | "field_identifier" | "type_identifier" => {
+            std::str::from_utf8(&src[node.byte_range()])
+                .ok()
+                .map(|s| s.to_string())
+        }
+        "selector_expression" => node
+            .child_by_field_name("field")
+            .and_then(|n| std::str::from_utf8(&src[n.byte_range()]).ok())
+            .map(|s| s.to_string()),
+        _ => None,
     }
 }
 
@@ -104,13 +153,13 @@ fn push(
     ts: TsNode,
     src: &[u8],
     out: &mut Vec<Node>,
-) {
+) -> String {
     let qname = format!("{}::{}", input.path, short);
     let id = node_id(input.path, &qname);
     let start = ts.start_position();
     let end = ts.end_position();
     let mut n = Node::new(
-        id,
+        id.clone(),
         kind,
         name.to_string(),
         qname,
@@ -137,6 +186,7 @@ fn push(
         n.type_parameters = go_type_parameters(ts, src);
     }
     out.push(n);
+    id
 }
 
 fn safe_slice(src: &[u8], range: std::ops::Range<usize>) -> &str {

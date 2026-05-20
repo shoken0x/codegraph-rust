@@ -17,7 +17,10 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
     let mut nodes = Vec::new();
     let bytes = input.source.as_bytes();
     walk(tree.root_node(), bytes, input, None, &mut nodes);
-    Ok(ExtractResult { nodes })
+    Ok(ExtractResult {
+        nodes,
+        ..Default::default()
+    })
 }
 
 fn walk(
@@ -179,7 +182,7 @@ fn java_visibility(node: TsNode, src: &[u8]) -> Option<Visibility> {
             }
         }
     }
-    // No explicit modifier → package-private = Internal.
+    // No explicit modifier ??package-private = Internal.
     Some(Visibility::Internal)
 }
 

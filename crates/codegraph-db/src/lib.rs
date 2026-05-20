@@ -23,6 +23,18 @@ pub struct Database {
     conn: Connection,
 }
 
+/// One pending call-site row from `unresolved_refs` (reference_kind = 'call').
+#[derive(Debug, Clone)]
+pub struct CallSiteRow {
+    pub id: i64,
+    pub from_node_id: String,
+    pub name: String,
+    pub line: u32,
+    pub col: u32,
+    pub file_path: String,
+    pub language: String,
+}
+
 impl Database {
     /// Open (or create) a database, running the bundled schema on first open.
     /// Idempotent — `CREATE TABLE IF NOT EXISTS` keeps re-opens cheap.
@@ -270,6 +282,80 @@ impl Database {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    /// Persist a discovered call-site as an `unresolved_refs` row with
+    /// `reference_kind = "call"`. Used by `codegraph-extract` to record
+    /// callee identifiers that `codegraph-resolve::resolve_calls` will
+    /// later bind to target Function/Method nodes.
+    ///
+    /// We piggy-back on the existing `unresolved_refs` table (already in
+    /// the wire schema since v0.1) rather than adding a new `NodeKind` —
+    /// the latter would break TS wire compatibility (see
+    /// `codegraph-core/tests/node_kind.rs`).
+    pub fn upsert_call_site(
+        &self,
+        from_node_id: &str,
+        name: &str,
+        file_path: &str,
+        language: &str,
+        line: u32,
+        col: u32,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO unresolved_refs
+                (from_node_id, reference_name, reference_kind, line, col, candidates, file_path, language)
+             VALUES (?, ?, 'call', ?, ?, NULL, ?, ?)",
+            params![from_node_id, name, line, col, file_path, language],
+        )?;
+        Ok(())
+    }
+
+    /// All pending call-sites (reference_kind = 'call'). Used by the
+    /// `resolve_calls` pass.
+    pub fn list_call_sites(&self) -> Result<Vec<CallSiteRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, from_node_id, reference_name, line, col, file_path, language
+             FROM unresolved_refs
+             WHERE reference_kind = 'call'
+             ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(CallSiteRow {
+                id: r.get::<_, i64>(0)?,
+                from_node_id: r.get(1)?,
+                name: r.get(2)?,
+                line: r.get(3)?,
+                col: r.get(4)?,
+                file_path: r.get(5)?,
+                language: r.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Remove every call-site row for `file_path`. Called by incremental
+    /// sync before re-extracting a changed file, so stale call-sites
+    /// don't accumulate.
+    pub fn delete_call_sites_in_file(&self, file_path: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM unresolved_refs WHERE reference_kind = 'call' AND file_path = ?",
+            [file_path],
+        )?)
+    }
+
+    /// Wipe every call-site row in the database. Used by `resolve_calls`
+    /// after writing edges — call-sites are an extraction byproduct, not
+    /// part of the queryable graph, so we don't want them piling up.
+    pub fn clear_call_sites(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM unresolved_refs WHERE reference_kind = 'call'",
+            [],
+        )?)
     }
 
     /// FTS5 search across nodes_fts (name + qualified_name + docstring + signature).

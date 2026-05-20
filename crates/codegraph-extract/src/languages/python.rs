@@ -1,6 +1,6 @@
 //! Python extractor.
 
-use crate::{node_id, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, Result};
 use codegraph_core::{Node, NodeKind, Visibility};
 use tree_sitter::{Node as TsNode, Parser};
 
@@ -15,6 +15,7 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
             path: input.path.to_string(),
         })?;
     let mut nodes = Vec::new();
+    let mut call_sites = Vec::new();
     let bytes = input.source.as_bytes();
     let mut import_counter: u32 = 0;
     walk(
@@ -22,19 +23,24 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
         bytes,
         input,
         None,
+        None,
         &mut import_counter,
         &mut nodes,
+        &mut call_sites,
     );
-    Ok(ExtractResult { nodes })
+    Ok(ExtractResult { nodes, call_sites })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     node: TsNode,
     src: &[u8],
     input: &ExtractInput<'_>,
     parent: Option<&str>,
+    enclosing_id: Option<&str>,
     import_counter: &mut u32,
     out: &mut Vec<Node>,
+    calls: &mut Vec<CallSite>,
 ) {
     match node.kind() {
         "import_statement" => {
@@ -44,6 +50,24 @@ fn walk(
             emit_py_from_import(node, src, input, import_counter, out);
         }
         _ => {}
+    }
+
+    // Capture call sites within function/method bodies.
+    if let Some(enc) = enclosing_id {
+        if node.kind() == "call" {
+            if let Some(fn_node) = node.child_by_field_name("function") {
+                if let Some(name) = py_callee_name(fn_node, src) {
+                    let start = node.start_position();
+                    calls.push(CallSite {
+                        enclosing_id: enc.to_string(),
+                        name,
+                        file_path: input.path.to_string(),
+                        start_line: (start.row as u32) + 1,
+                        start_column: start.column as u32,
+                    });
+                }
+            }
+        }
     }
 
     let kind = match node.kind() {
@@ -58,6 +82,7 @@ fn walk(
         _ => None,
     };
 
+    let mut this_enclosing: Option<String> = enclosing_id.map(|s| s.to_string());
     let this_qname = if let Some(k) = kind {
         if let Some(name) = name_of(node, src) {
             let short = match parent {
@@ -69,7 +94,7 @@ fn walk(
             let start = node.start_position();
             let end = node.end_position();
             let mut n = Node::new(
-                id,
+                id.clone(),
                 k,
                 name.to_string(),
                 qname,
@@ -89,6 +114,9 @@ fn walk(
             n.decorators = py_decorators(node, src);
             n.visibility = py_visibility(name);
             out.push(n);
+            if matches!(k, NodeKind::Function | NodeKind::Method) {
+                this_enclosing = Some(id);
+            }
             Some(short)
         } else {
             None
@@ -104,8 +132,10 @@ fn walk(
             src,
             input,
             this_qname.as_deref(),
+            this_enclosing.as_deref(),
             import_counter,
             out,
+            calls,
         );
     }
 }
@@ -296,6 +326,21 @@ fn py_visibility(name: &str) -> Option<Visibility> {
         Some(Visibility::Private)
     } else {
         None
+    }
+}
+
+/// Extract callee identifier from a Python `call`'s function child.
+/// `foo()` → `foo`. `a.b.c()` → `c` (final attribute).
+fn py_callee_name(node: TsNode, src: &[u8]) -> Option<String> {
+    match node.kind() {
+        "identifier" => std::str::from_utf8(&src[node.byte_range()])
+            .ok()
+            .map(|s| s.to_string()),
+        "attribute" => node
+            .child_by_field_name("attribute")
+            .and_then(|n| std::str::from_utf8(&src[n.byte_range()]).ok())
+            .map(|s| s.to_string()),
+        _ => None,
     }
 }
 
