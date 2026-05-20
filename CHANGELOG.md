@@ -3,6 +3,44 @@
 All notable changes to the Rust rewrite of CodeGraph. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.5] - 2026-05-20
+
+### Added
+
+Quick-wins observed during the v0.2.4 verification sweep — three
+ergonomics fixes that turn the MCP surface from "works" to "pleasant".
+
+- **R1 — identifier-weighted `_context` tokeniser.** A task like
+  `"refactor handle_raw in mcp library"` used to OR-join every word, so
+  the noise term `library` outranked the real `handle_raw` hit on a
+  polyglot repo (Rust + TS reference in the same project). The new
+  `looks_like_identifier` predicate flags `snake_case`, `camelCase`,
+  `PascalCase`, and ALL-CAPS acronyms; if any identifier-like tokens
+  exist, only those go into the FTS5 disjunction. Plain English words
+  are kept only when **no** identifier is found (so generic prose tasks
+  still match). Locked by
+  `context_tokeniser_drops_plain_words_when_identifier_present`.
+- **R2 — `_search` / `_context` truncation indicator.** Callers
+  couldn't tell whether `limit=N` capped output. Now the server fetches
+  `limit+1` rows; if the extra row exists, the markdown ends with
+  `_showing N matches; more available — re-run with limit: 2N for the
+  next page._`. Locked by
+  `search_truncation_marker_appears_when_more_results_available`.
+- **R3 — `_get_node` accepts id prefix (≥4 chars).** Chained tools
+  always pass the full 16-hex id, but humans typing in chat want to
+  paste the short prefix shown in `_search` output. Exact id still
+  wins. Ambiguous prefixes (>1 match) list candidates with their
+  names + file:line. <4-char inputs stay `node not found` to avoid
+  accidental matches on stray single letters. New
+  `Database::find_nodes_by_id_prefix` helper in `codegraph-db`. Locked
+  by `get_node_accepts_id_prefix`.
+
+### Internal
+
+- Three new tests in `crates/codegraph-mcp/tests/jsonrpc.rs` (`get_node
+  _accepts_id_prefix`, `search_truncation_marker_*`, `context_tokeniser
+  _drops_plain_words_*`).
+
 ## [0.2.4] - 2026-05-20
 
 ### Fixed
@@ -246,6 +284,7 @@ are fixed in this release and pinned by regression tests.
 - Wire-compatible with the TypeScript reference: same `.codegraph/codegraph.db`
   schema, same MCP tool envelopes, same enum string values.
 
+[0.2.5]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.5
 [0.2.4]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.4
 [0.2.3]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.3
 [0.2.2]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.2.2

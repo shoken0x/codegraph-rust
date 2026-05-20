@@ -295,6 +295,166 @@ fn resolve_summary_lists_skipped_frameworks() {
 }
 
 #[test]
+fn search_truncation_marker_appears_when_more_results_available() {
+    // v0.2.5 R2: callers couldn't tell whether `limit=N` capped output.
+    // Now we show a "more available" line when the underlying query
+    // returned more rows than the limit asked for.
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("g.db");
+    {
+        let db = Database::open(&db_path).unwrap();
+        for i in 0..5 {
+            let n = Node::new(
+                format!("id-{i}"),
+                NodeKind::Function,
+                format!("calc_{i}"),
+                format!("a.ts::calc_{i}"),
+                "a.ts".into(),
+                Language::Typescript,
+                10 + i as u32,
+                20,
+                0,
+                1,
+                1,
+            );
+            db.upsert_node(&n).unwrap();
+        }
+    }
+    let s = McpServer::open(&db_path).unwrap();
+    let resp = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_search", "arguments": { "query": "calc", "limit": 2 } }),
+    );
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("more available"),
+        "want truncation marker when results exceed limit: {text}"
+    );
+}
+
+#[test]
+fn get_node_accepts_id_prefix() {
+    // v0.2.5 R3: chained tools always pass the full id, but humans
+    // typing into the chat use the short prefix shown in search
+    // output. A >=4-char prefix is enough to resolve uniquely.
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("g.db");
+    {
+        let db = Database::open(&db_path).unwrap();
+        let n = Node::new(
+            "abcdef1234567890".into(),
+            NodeKind::Function,
+            "calculateTotal".into(),
+            "a.ts::calculateTotal".into(),
+            "a.ts".into(),
+            Language::Typescript,
+            5,
+            10,
+            0,
+            1,
+            1,
+        );
+        db.upsert_node(&n).unwrap();
+    }
+    let s = McpServer::open(&db_path).unwrap();
+    // Full id still works (exact path).
+    let resp_full = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_get_node", "arguments": { "id": "abcdef1234567890" } }),
+    );
+    let text_full = resp_full["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text_full.contains("calculateTotal"));
+    // 8-char prefix uniquely resolves.
+    let resp_short = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_get_node", "arguments": { "id": "abcdef12" } }),
+    );
+    let text_short = resp_short["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text_short.contains("calculateTotal"),
+        "8-char prefix should resolve: {text_short}"
+    );
+    // 3-char prefix is below the safety threshold → not found.
+    let resp_too_short = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_get_node", "arguments": { "id": "abc" } }),
+    );
+    let text_too_short = resp_too_short["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        text_too_short.contains("not found"),
+        "3-char prefix must stay 'not found': {text_too_short}"
+    );
+}
+
+#[test]
+fn context_tokeniser_drops_plain_words_when_identifier_present() {
+    // v0.2.5 R1: "refactor handle_raw in mcp library" used to OR-join
+    // every word, so the noise word `library` outranked the actual
+    // `handle_raw` hit on a polyglot repo. Now: if any identifier-
+    // like token is found (snake_case, camelCase, ALL-CAPS, etc.),
+    // ONLY those identifiers go into the FTS query.
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("g.db");
+    {
+        let db = Database::open(&db_path).unwrap();
+        // The `library` decoy node should NOT come back when the
+        // task also mentions `handle_raw`.
+        let target = Node::new(
+            "id-target".into(),
+            NodeKind::Method,
+            "handle_raw".into(),
+            "lib.rs::McpServer.handle_raw".into(),
+            "lib.rs".into(),
+            Language::Rust,
+            40,
+            56,
+            4,
+            5,
+            1,
+        );
+        db.upsert_node(&target).unwrap();
+        let decoy = Node::new(
+            "id-decoy".into(),
+            NodeKind::Function,
+            "library".into(),
+            "lib.rs::library".into(),
+            "lib.rs".into(),
+            Language::Rust,
+            100,
+            200,
+            0,
+            1,
+            1,
+        );
+        db.upsert_node(&decoy).unwrap();
+    }
+    let s = McpServer::open(&db_path).unwrap();
+    let resp = rpc(
+        &s,
+        "tools/call",
+        json!({
+            "name": "codegraph_context",
+            "arguments": { "task": "refactor handle_raw in mcp library" },
+        }),
+    );
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("handle_raw"),
+        "must keep identifier hit: {text}"
+    );
+    assert!(
+        !text.contains("**library**"),
+        "must drop plain word decoy when identifier present: {text}"
+    );
+}
+
+#[test]
 fn context_tokenises_natural_language_task() {
     // Regression for v0.2.4 bug #5: feeding the whole task phrase
     // into FTS5 returned `_No matching nodes._` even when an

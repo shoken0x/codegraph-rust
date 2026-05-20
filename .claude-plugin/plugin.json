@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin.json",
   "name": "codegraph-rust",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Local-first code intelligence. Indexes 21 languages with tree-sitter, exposes a knowledge graph to Claude over MCP, ships 3 skills that teach Claude when to use which tool.",
   "homepage": "https://github.com/peterctwang/codegraph-rust-public",
   "repository": "https://github.com/peterctwang/codegraph-rust-public",

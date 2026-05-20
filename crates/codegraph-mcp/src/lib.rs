@@ -132,9 +132,21 @@ impl McpServer {
             .db
             .lock()
             .map_err(|_| DispatchError::Internal("lock".into()))?;
-        let nodes =
-            search(&db, &parsed, limit).map_err(|e| DispatchError::Internal(e.to_string()))?;
-        Ok(codegraph_context::format_markdown(query, &nodes))
+        // Fetch one more than we'll show, so we know whether to tell
+        // the caller "there are more — bump the limit".
+        let mut nodes =
+            search(&db, &parsed, limit + 1).map_err(|e| DispatchError::Internal(e.to_string()))?;
+        let has_more = nodes.len() > limit;
+        nodes.truncate(limit);
+        let mut out = codegraph_context::format_markdown(query, &nodes);
+        if has_more {
+            out.push_str(&format!(
+                "\n_showing {} matches; more available — re-run with `limit: {}` for the next page._\n",
+                nodes.len(),
+                limit * 2
+            ));
+        }
+        Ok(out)
     }
 
     fn tool_get_node(&self, args: Value) -> std::result::Result<String, DispatchError> {
@@ -146,13 +158,41 @@ impl McpServer {
             .db
             .lock()
             .map_err(|_| DispatchError::Internal("lock".into()))?;
-        let node = db
+        // Try exact match first (the chained-from-search common case
+        // hits this every time).
+        if let Some(n) = db
             .get_node(id)
-            .map_err(|e| DispatchError::Internal(e.to_string()))?;
-        match node {
-            Some(n) => Ok(serde_json::to_string_pretty(&n).unwrap_or_default()),
-            None => Ok(format!("node not found: {id}")),
+            .map_err(|e| DispatchError::Internal(e.to_string()))?
+        {
+            return Ok(serde_json::to_string_pretty(&n).unwrap_or_default());
         }
+        // v0.2.5: accept id prefix (>=4 chars) so humans can paste the
+        // short hex visible in search output without retyping all 16
+        // chars. <4 stays "not found" to avoid accidental matches on
+        // single digits / letters.
+        if id.len() >= 4 {
+            let candidates = db
+                .find_nodes_by_id_prefix(id, 5)
+                .map_err(|e| DispatchError::Internal(e.to_string()))?;
+            match candidates.len() {
+                0 => {}
+                1 => return Ok(serde_json::to_string_pretty(&candidates[0]).unwrap_or_default()),
+                _ => {
+                    let mut msg = format!(
+                        "ambiguous id prefix '{id}' — {} matches:\n",
+                        candidates.len()
+                    );
+                    for n in &candidates {
+                        msg.push_str(&format!(
+                            "  {} ({}) — {}:{}\n",
+                            n.id, n.name, n.file_path, n.start_line
+                        ));
+                    }
+                    return Ok(msg);
+                }
+            }
+        }
+        Ok(format!("node not found: {id}"))
     }
 
     fn tool_callers(&self, args: Value) -> std::result::Result<String, DispatchError> {
@@ -361,9 +401,19 @@ impl McpServer {
             .db
             .lock()
             .map_err(|_| DispatchError::Internal("lock".into()))?;
-        let nodes =
-            search(&db, &parsed, limit).map_err(|e| DispatchError::Internal(e.to_string()))?;
-        Ok(codegraph_context::format_markdown(task, &nodes))
+        let mut nodes =
+            search(&db, &parsed, limit + 1).map_err(|e| DispatchError::Internal(e.to_string()))?;
+        let has_more = nodes.len() > limit;
+        nodes.truncate(limit);
+        let mut out = codegraph_context::format_markdown(task, &nodes);
+        if has_more {
+            out.push_str(&format!(
+                "\n_showing {} matches; more available — re-run with `limit: {}` for the next page._\n",
+                nodes.len(),
+                limit * 2
+            ));
+        }
+        Ok(out)
     }
 
     /// Loop forever reading newline-delimited JSON-RPC from stdin,
@@ -447,13 +497,37 @@ fn canonical_lang_ext(s: &str) -> String {
     }
 }
 
-/// Tokenise a natural-language task into an FTS5-friendly OR-disjunction
-/// of identifier-like terms. Drops English stopwords and any token shorter
-/// than 3 characters (FTS5 trigram floor + reduces noise). Examples:
+/// `true` if `token` looks like a programming identifier:
+/// contains an underscore, a non-leading uppercase letter (camelCase),
+/// or is all-caps with length >= 2 (acronym). Pure lowercase English
+/// words like `library` or `support` return false.
+fn looks_like_identifier(token: &str) -> bool {
+    if token.contains('_') {
+        return true;
+    }
+    let chars: Vec<char> = token.chars().collect();
+    if chars.len() >= 2 && chars.iter().all(|c| c.is_ascii_uppercase()) {
+        // ALL-CAPS acronym (`MCP`, `API`).
+        return true;
+    }
+    // camelCase / PascalCase: any uppercase after the first char counts.
+    chars.iter().skip(1).any(|c| c.is_ascii_uppercase())
+}
+
+/// Tokenise a natural-language task into an FTS5-friendly OR-disjunction.
+/// Drops English stopwords + tokens shorter than 3 chars. v0.2.5 change:
+/// if any identifier-like tokens are present (`handle_raw`, `McpServer`,
+/// `API`), the disjunction includes **only** those — plain English
+/// words are dropped. Reason: "refactor handle_raw in the mcp library
+/// to support batching" used to match every TS file containing
+/// `library` / `support`, drowning the actual `handle_raw` hit.
+/// Examples:
 ///
 /// ```text
-/// "refactor handle_raw in mcp lib" → "refactor OR handle_raw OR mcp OR lib"
-/// "what is this codebase" → ""   // all stopwords, falls through to empty
+/// "refactor handle_raw in mcp library"      → "handle_raw"
+/// "what does McpServer do"                  → "McpServer"
+/// "find anything related to formatting"     → "anything OR related OR formatting"
+/// "what is this codebase"                   → ""   // all stopwords
 /// ```
 fn tokenize_task(task: &str) -> String {
     const STOPWORDS: &[&str] = &[
@@ -552,7 +626,8 @@ fn tokenize_task(task: &str) -> String {
         "yes",
         "no",
     ];
-    let mut out: Vec<String> = Vec::new();
+    let mut identifiers: Vec<String> = Vec::new();
+    let mut plain: Vec<String> = Vec::new();
     for raw in task.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
         if raw.is_empty() {
             continue;
@@ -566,7 +641,15 @@ fn tokenize_task(task: &str) -> String {
         }
         // Keep the original casing — identifiers like `handleRaw` differ
         // from `handleraw` to FTS5's prefix index.
-        out.push(raw.to_string());
+        if looks_like_identifier(raw) {
+            identifiers.push(raw.to_string());
+        } else {
+            plain.push(raw.to_string());
+        }
     }
-    out.join(" OR ")
+    if !identifiers.is_empty() {
+        identifiers.join(" OR ")
+    } else {
+        plain.join(" OR ")
+    }
 }

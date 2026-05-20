@@ -107,6 +107,34 @@ impl Database {
             .map_err(Into::into)
     }
 
+    /// Look up nodes whose id starts with `prefix`. Used by the MCP
+    /// `_get_node` tool so humans can type a short hex prefix instead
+    /// of pasting the full 16-char id. The hard `limit` cap stops a
+    /// 1-char prefix (`a`) from streaming half the DB. Caller is
+    /// expected to error / disambiguate on `> 1` result.
+    pub fn find_nodes_by_id_prefix(&self, prefix: &str, limit: usize) -> Result<Vec<Node>> {
+        // Empty prefix would match everything — refuse early so a
+        // typo doesn't accidentally dump 100k rows.
+        if prefix.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("{prefix}%");
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, name, qualified_name, file_path, language,
+                    start_line, end_line, start_column, end_column,
+                    docstring, signature, visibility,
+                    is_exported, is_async, is_static, is_abstract,
+                    decorators, type_parameters, updated_at
+             FROM nodes WHERE id LIKE ?1 LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![pattern, limit as i64], row_to_node)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     pub fn node_count(&self) -> Result<i64> {
         Ok(self
             .conn

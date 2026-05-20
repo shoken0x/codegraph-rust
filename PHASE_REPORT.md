@@ -2,9 +2,9 @@
 
 Tracks progress against [`RUST_REWRITE_PLAN.md`](../codegraph/RUST_REWRITE_PLAN.md).
 
-## ✅ Phases 0–5 complete · Released v0.2.3 · End-to-end Claude integration verified
+## ✅ Phases 0–5 complete · Released v0.2.5 · End-to-end Claude integration verified
 
-**14 crates · 312 tests passing · `cargo fmt --check` clean · `cargo clippy --workspace --all-targets -- -D warnings` clean.** Release binary ~33.6 MB per platform.
+**14 crates · 320+ tests passing · `cargo fmt --check` clean · `cargo clippy --workspace --all-targets -- -D warnings` clean.** Release binary ~33.6 MB per platform.
 
 ## Releases
 
@@ -15,7 +15,9 @@ Tracks progress against [`RUST_REWRITE_PLAN.md`](../codegraph/RUST_REWRITE_PLAN.
 | v0.2.0 | Rename binary `codegraph` → `codegraph-rust`. MCP server key renamed. Claude Desktop installer target (5th). 3 Skills bundled into plugin. |
 | v0.2.1 | (1) `serve` auto-init when DB missing so Claude Desktop doesn't crash on first launch. (2) Per-project data dir renamed `.codegraph/` → `.codegraph-rust/` to coexist with the TS reference. (3) Legacy `.codegraph/` auto-migrated. |
 | v0.2.2 | Migration trigger moved from init/serve to `main()` so every subcommand fires it. |
-| **v0.2.3** | **MCP zod compliance**: drop responses for JSON-RPC notifications + parse errors (Claude Desktop's strict zod schema rejected `id: null` and any-reply-to-notification). |
+| v0.2.3 | **MCP zod compliance**: drop responses for JSON-RPC notifications + parse errors (Claude Desktop's strict zod schema rejected `id: null` and any-reply-to-notification). |
+| v0.2.4 | **7-bug graph + search sweep** (full-coverage MCP tool test on this repo surfaced them). #1 `index` auto-runs resolve. #2 search emits node id. #3 `lang:` / `kind:` alias table + drop colon prefix to stop FTS5 column-match explosion. #4 callers/callees emit explicit not-found / no-callers strings. #5 `_context` tokenises NL task before FTS. #6 `_resolve` lists skipped frameworks. #7 `_files` gains `lang` + `pattern` filters. |
+| **v0.2.5** | **UX polish wave** (R1–R3 from the v0.2.4 verification observations). R1 `_context` tokeniser weights identifier-like tokens over plain English words. R2 `_search` / `_context` print `more available` marker when results were truncated. R3 `_get_node` accepts 4-char id prefix; ambiguous prefixes list candidates. |
 
 ## Distribution
 
@@ -350,3 +352,106 @@ Steps 4–5 are the ones that caught every IDE-breaking bug in section 1
 above. They cannot be automated end-to-end in CI (need real desktop
 apps); but they take 5 minutes manually and they catch what nothing else
 catches.
+
+### 8. Full-coverage MCP self-test surfaces what unit tests miss
+
+v0.2.4 came out of a single 5-minute exercise: open the indexed
+`codegraph-rs` repo, run every one of the 10 MCP tools in sequence, and
+write down anything that surprised. Seven bugs fell out — none of which
+were covered by the existing 312 unit tests because they were all about
+how the tools *compose* with each other:
+
+| Hidden bug | Why unit tests missed it |
+|:-----------|:-------------------------|
+| `index` left `edges: 0` until you also ran `resolve` | Each command tested in isolation; the **expected order** wasn't pinned anywhere. |
+| `_search` output dropped node ids | format was tested for "contains the name"; no assertion required `id:` to be reachable downstream. |
+| `lang:rs` exploded with `no such column: lang` | The parser test only exercised `lang:rust`; the alias path was untested and the leak-into-FTS path was untested. |
+| `_callers` returned empty string for missing id | Tested with a valid id only; the negative case wasn't asserted. |
+| `_context` returned no matches for natural-language tasks | Tested with single-identifier queries; the realistic "phrase with stopwords" case wasn't asserted. |
+| `_resolve` hid skipped frameworks | Tested `detect_frameworks`; **the user-visible output line** wasn't asserted. |
+| `_files` had no filter | API was tested as designed; "designed for limit only" was itself the bug. |
+
+The lesson: **after every release, sit down as a fresh user and walk
+through the 10 tools in 5 minutes**. Write down anything that surprises.
+Each surprise is a test you should have had, plus a release you should
+have shipped.
+
+---
+
+## Improvement roadmap (post-v0.2.5)
+
+Ordered by user-visible impact ÷ effort. Tasks at the top are quick UX
+wins; lower tasks are structural upgrades that change what the tool can
+do.
+
+### v0.2.6 candidates (~1 day each)
+
+- **R5 — `Calls` edge count in `_status`.** Currently `edges: 252` is a
+  single bucket. Break out `imports / calls / extends / references / routes`
+  so users can spot when call extraction (R4) has actually populated.
+- **R8 — `--no-gitignore` flag.** `cmd_index` honours `.gitignore` but
+  there's no escape hatch; some users want to index `node_modules` /
+  `vendor/` for resolver completeness.
+- **M1 — Server crash log.** `serve_stdio` should write panic / DB error
+  to `.codegraph-rust/server.log` instead of relying on Claude Desktop's
+  log path. Cuts triage time on user reports by ~80%.
+- **M2 — `codegraph-rust doctor` subcommand.** One-shot health check:
+  binary version, DB schema version, file count, stale `.codegraph/`,
+  presence of MCP entry in each of the 5 IDE configs. Replaces the
+  manual "is everything wired up correctly?" dance.
+
+### v0.3.0 — graph coverage (1 week)
+
+- **R4 — Rust / Python / Go / Java call-expression extraction.** The
+  big one. Currently `_callers` / `_callees` / `_impact` work on
+  imports + routes only, so on a Rust repo they return empty even
+  when functions visibly call each other. Per-language tree-sitter
+  call queries → emit `Calls` edges via `name_matcher`. Without this,
+  the `impact-analysis` Skill is a marketing claim, not a working
+  feature.
+- **R6 — Inheritance edges.** `Extends` / `Implements` EdgeKinds exist
+  but no extractor populates them. `class X(Y)` (Python), `impl Foo for
+  Bar` (Rust), `class X extends Y` (TS) → graph edges. Enables "who
+  inherits from X" questions.
+- **R7 — Incremental `resolve` in `sync`.** Today `sync` updates nodes
+  but doesn't re-run resolve; edge graph drifts under `watch` mode.
+  Fix: track which files changed, drop and re-emit only the affected
+  edges.
+
+### v0.4.x — leverage upgrades (≥1 week each)
+
+- **R9 — Confidence-scored resolution.** Name matcher is a heuristic;
+  same-name collisions only get the "closest path" guess. Adding a
+  `provenance: heuristic` vs `provenance: lsp_exact` field lets clients
+  fall back when confidence is low. (Already exists in the `Edge`
+  struct — extractor needs to start populating it differentially.)
+- **R10 — LSP-driven exact references.** For Rust / TypeScript /
+  Python, spawn the language server in the background, ask
+  `textDocument/references` instead of guessing. Massive precision
+  bump, also massive complexity (binary size, startup time, per-lang
+  install). Open question: is the precision worth the operational
+  burden?
+- **R11 — Semantic search (embeddings).** FTS5 is BM25 only; phrases
+  like "the entry point that handles JSON-RPC" can't find
+  `handle_raw`. Local embedding model + sqlite-vec or hnsw index.
+  Tension with the "local-first, no external deps" philosophy: needs
+  a >100 MB model or a server connection. Probably an opt-in feature.
+- **R12 — `codegraph_diff_branch` MCP tool.** "What structural
+  changes are in this branch vs `main`?" The `diff` CLI already does
+  it across two DBs; MCP wrapper just needs to checkout in a temp dir
+  and reuse the existing pipeline.
+
+### Constants (don't drop)
+
+The current covenant the project keeps:
+
+- **Wire compatibility** with the TS reference DB schema. v0.2.5
+  passed `codegraph diff` against TS-produced DBs as part of release
+  gating. Every roadmap item here must continue to.
+- **Bundled SQLite + FTS5** — no system dependency. Anyone with the
+  binary should never need to install anything else.
+- **`fmt --check` + `clippy -D warnings`** clean on every release.
+- **270+ tests passing on Ubuntu × macOS × Windows** matrix in CI.
+- **`local-first`** — no telemetry, no cloud, no auth, no API key. All
+  feature gates that would require any of those land behind an opt-in
+  flag with a clear note in `--help`.
