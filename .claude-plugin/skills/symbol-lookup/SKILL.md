@@ -16,24 +16,38 @@ The query parser supports three things stacked freely:
 |:-----|:--------|
 | Bare words | FTS5 match on `name`, `qualified_name`, `docstring`, `signature` |
 | `kind:<NodeKind>` | Filter by symbol kind. Values: `function` / `method` / `class` / `interface` / `struct` / `enum` / `trait` / `route` / `module` / `import` / 22 more. |
-| `lang:<Language>` | `typescript`, `python`, `rust`, `go`, `java`, `c`, `cpp`, `csharp`, `php`, `ruby`, `swift`, `kotlin`, `dart`, `scala`, `pascal`, `svelte`, `vue`, `liquid` |
+| `lang:<Language>` | Full name OR short alias: `rust`/`rs`, `python`/`py`, `typescript`/`ts`, `javascript`/`js`, `csharp`/`cs`, `kotlin`/`kt`, `ruby`/`rb`, plus `go`, `java`, `c`, `cpp`, `php`, `swift`, `dart`, `scala`, `pascal`, `svelte`, `vue`, `liquid`, `jsx`, `tsx` |
+
+Unrecognised `kind:`/`lang:` values silently drop the prefix (the
+value still contributes as a free-text term) — v0.2.4+ behaviour.
 
 ### Examples
 
 ```
 codegraph_search query="calculateTotal"
-codegraph_search query="kind:function lang:rust handler"
+codegraph_search query="kind:function lang:rs handler"
 codegraph_search query="kind:class User" limit=10
-codegraph_search query="kind:method lang:python __init__" limit=20
+codegraph_search query="kind:method lang:py __init__" limit=20
 ```
 
 ## After search
 
-Each result has `id`, `name`, `kind`, `file_path`, `start_line`,
-`end_line`, plus enriched fields where available (`signature`,
-`docstring`, `decorators`, `visibility`, `type_parameters`).
+Each result includes an `id:<value>` suffix (v0.2.4+) so you can chain
+into other tools directly. Results also include `name`, `kind`,
+`file_path`, `start_line`, `end_line`, plus enriched fields where
+available (`signature`, `docstring`, `decorators`, `visibility`,
+`type_parameters`).
 
-- To inspect the full Node: `codegraph_get_node id=<id>`.
+If output ends with `_…more available — re-run with limit: N…_`, the
+result set was capped — raise `limit` or refine the query.
+
+- To get one node's full payload: `codegraph_get_node id=<id>` (4+
+  char prefix also works — `codegraph_get_node id="028b"` resolves
+  uniquely if no other id shares the prefix).
+- To get neighbourhood in one call (callers + callees + imports
+  + extends + implements): `codegraph_explore id=<id>` or
+  `codegraph_explore query="<name>"`. This is usually faster than
+  chaining search + get_node + callers.
 - To read the actual source: open the file at `start_line`–`end_line`.
 
 ## Multiple matches

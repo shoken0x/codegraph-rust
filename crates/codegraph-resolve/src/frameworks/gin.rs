@@ -51,6 +51,10 @@ impl FrameworkResolver for GinResolver {
 
     fn resolve(&self, db: &Database) -> Result<usize> {
         let nodes = list_all_nodes(db)?;
+        self.resolve_with_nodes(db, &nodes)
+    }
+
+    fn resolve_with_nodes(&self, db: &Database, nodes: &[Node]) -> Result<usize> {
         let mut written = 0usize;
         for n in nodes.iter().filter(|n| is_go(n)) {
             let Some(src) = read_source(&n.file_path) else {

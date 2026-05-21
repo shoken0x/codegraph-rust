@@ -2,6 +2,7 @@ pub mod c;
 pub mod cpp;
 pub mod csharp;
 pub mod dart;
+pub mod dfm;
 pub mod go;
 pub mod java;
 pub mod kotlin;

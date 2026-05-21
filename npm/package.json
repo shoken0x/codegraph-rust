@@ -1,6 +1,6 @@
 {
   "name": "@colbymchenry/codegraph",
-  "version": "0.3.0",
+  "version": "0.5.2",
   "description": "Local-first semantic code intelligence — Rust binary distributed via npm",
   "license": "MIT",
   "repository": "https://github.com/peterctwang/codegraph-rust",

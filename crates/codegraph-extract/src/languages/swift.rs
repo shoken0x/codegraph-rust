@@ -1,6 +1,6 @@
 //! Swift extractor.
 
-use crate::{node_id, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, InheritanceRef, Result};
 use codegraph_core::{Node, NodeKind, Visibility};
 use tree_sitter::{Node as TsNode, Parser};
 
@@ -16,21 +16,60 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
             path: input.path.to_string(),
         })?;
     let mut nodes = Vec::new();
+    let mut call_sites = Vec::new();
+    let mut inheritance_refs = Vec::new();
     let bytes = input.source.as_bytes();
-    walk(tree.root_node(), bytes, input, None, &mut nodes);
+    walk(
+        tree.root_node(),
+        bytes,
+        input,
+        None,
+        None,
+        &mut nodes,
+        &mut call_sites,
+        &mut inheritance_refs,
+    );
     Ok(ExtractResult {
         nodes,
-        ..Default::default()
+        call_sites,
+        inheritance_refs,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     node: TsNode,
     src: &[u8],
     input: &ExtractInput<'_>,
     parent: Option<&str>,
+    enclosing_id: Option<&str>,
     out: &mut Vec<Node>,
+    calls: &mut Vec<CallSite>,
+    inh: &mut Vec<InheritanceRef>,
 ) {
+    // Swift call_expression has a `function` field (often a `navigation_expression`
+    // like `obj.method` or a bare `simple_identifier` for `foo(...)`).
+    if let Some(enc) = enclosing_id {
+        if node.kind() == "call_expression" {
+            // Try field name, else first child.
+            let fn_node = node
+                .child_by_field_name("function")
+                .or_else(|| node.child(0));
+            if let Some(fn_node) = fn_node {
+                if let Some(name) = swift_callee_name(fn_node, src) {
+                    let start = node.start_position();
+                    calls.push(CallSite {
+                        enclosing_id: enc.to_string(),
+                        name,
+                        file_path: input.path.to_string(),
+                        start_line: (start.row as u32) + 1,
+                        start_column: start.column as u32,
+                    });
+                }
+            }
+        }
+    }
+
     // In alex-pinkus/tree-sitter-swift, `class_declaration` covers
     // class/struct/enum/actor/extension ??distinguished by the
     // `declaration_kind` field. `protocol_declaration` is separate.
@@ -45,6 +84,7 @@ fn walk(
         _ => None,
     };
 
+    let mut next_enclosing: Option<String> = enclosing_id.map(|s| s.to_string());
     let this_short = if let Some(k) = kind {
         if let Some(name) = name_of(node, src) {
             let short = match parent {
@@ -56,7 +96,7 @@ fn walk(
             let start = node.start_position();
             let end = node.end_position();
             let mut n = Node::new(
-                id,
+                id.clone(),
                 k,
                 name.to_string(),
                 qname,
@@ -74,6 +114,12 @@ fn walk(
             n.visibility = swift_visibility(node, src);
             n.type_parameters = swift_type_parameters(node, src);
             out.push(n);
+            if k == NodeKind::Function {
+                next_enclosing = Some(id.clone());
+            }
+            if matches!(k, NodeKind::Class | NodeKind::Protocol | NodeKind::Enum) {
+                emit_swift_inheritance(node, src, input, &id, inh);
+            }
             Some(short)
         } else {
             None
@@ -84,7 +130,102 @@ fn walk(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, src, input, this_short.as_deref(), out);
+        walk(
+            child,
+            src,
+            input,
+            this_short.as_deref(),
+            next_enclosing.as_deref(),
+            out,
+            calls,
+            inh,
+        );
+    }
+}
+
+/// Swift inheritance: `class_declaration` and `protocol_declaration` may carry
+/// an `inheritance_clause` listing the superclass and protocols. Swift mixes
+/// the two — we emit the first entry as Extends and the rest as Implements,
+/// matching the common `class Foo: Base, ProtocolA, ProtocolB` shape.
+fn emit_swift_inheritance(
+    node: TsNode,
+    src: &[u8],
+    input: &ExtractInput<'_>,
+    child_id: &str,
+    inh: &mut Vec<InheritanceRef>,
+) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() == "inheritance_clause" {
+            let mut first = true;
+            let mut c2 = child.walk();
+            for spec in child.children(&mut c2) {
+                if spec.kind() == "inheritance_specifier" || spec.kind() == "user_type" {
+                    if let Some(name) = swift_user_type_name(spec, src) {
+                        let kind_str = if first { "extends" } else { "implements" };
+                        first = false;
+                        let p = spec.start_position();
+                        inh.push(InheritanceRef {
+                            from_node_id: child_id.to_string(),
+                            name,
+                            kind: kind_str,
+                            file_path: input.path.to_string(),
+                            start_line: (p.row as u32) + 1,
+                            start_column: p.column as u32,
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn swift_user_type_name(node: TsNode, src: &[u8]) -> Option<String> {
+    // `inheritance_specifier` wraps a `user_type` which wraps `type_identifier`(s).
+    match node.kind() {
+        "type_identifier" | "simple_identifier" => std::str::from_utf8(&src[node.byte_range()])
+            .ok()
+            .map(String::from),
+        _ => {
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if matches!(child.kind(), "type_identifier" | "simple_identifier") {
+                    return std::str::from_utf8(&src[child.byte_range()])
+                        .ok()
+                        .map(String::from);
+                }
+                // Recurse one level for wrappers (user_type → type_identifier).
+                if let Some(n) = swift_user_type_name(child, src) {
+                    return Some(n);
+                }
+            }
+            None
+        }
+    }
+}
+
+fn swift_callee_name(node: TsNode, src: &[u8]) -> Option<String> {
+    match node.kind() {
+        "simple_identifier" | "identifier" | "type_identifier" => {
+            std::str::from_utf8(&src[node.byte_range()])
+                .ok()
+                .map(String::from)
+        }
+        "navigation_expression" => {
+            // `obj.method` — `suffix` field holds the navigation_suffix.
+            if let Some(suffix) = node.child_by_field_name("suffix") {
+                let mut cursor = suffix.walk();
+                for c in suffix.children(&mut cursor) {
+                    if matches!(c.kind(), "simple_identifier" | "identifier") {
+                        return std::str::from_utf8(&src[c.byte_range()])
+                            .ok()
+                            .map(String::from);
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
     }
 }
 

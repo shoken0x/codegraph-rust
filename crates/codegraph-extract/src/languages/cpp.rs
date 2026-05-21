@@ -1,6 +1,6 @@
 //! C++ extractor.
 
-use crate::{node_id, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, Result};
 use codegraph_core::{Node, NodeKind, Visibility};
 use tree_sitter::{Node as TsNode, Parser};
 
@@ -15,23 +15,55 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
             path: input.path.to_string(),
         })?;
     let mut nodes = Vec::new();
+    let mut call_sites = Vec::new();
     let bytes = input.source.as_bytes();
-    walk(tree.root_node(), bytes, input, None, None, &mut nodes);
+    walk(
+        tree.root_node(),
+        bytes,
+        input,
+        None,
+        None,
+        None,
+        &mut nodes,
+        &mut call_sites,
+    );
     Ok(ExtractResult {
         nodes,
+        call_sites,
         ..Default::default()
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     node: TsNode,
     src: &[u8],
     input: &ExtractInput<'_>,
     parent: Option<&str>,
     class_vis: Option<Visibility>,
+    enclosing_id: Option<&str>,
     out: &mut Vec<Node>,
+    calls: &mut Vec<CallSite>,
 ) {
+    if let Some(enc) = enclosing_id {
+        if node.kind() == "call_expression" {
+            if let Some(fn_node) = node.child_by_field_name("function") {
+                if let Some(name) = cpp_callee_name(fn_node, src) {
+                    let start = node.start_position();
+                    calls.push(CallSite {
+                        enclosing_id: enc.to_string(),
+                        name,
+                        file_path: input.path.to_string(),
+                        start_line: (start.row as u32) + 1,
+                        start_column: start.column as u32,
+                    });
+                }
+            }
+        }
+    }
+
     let mut this_short: Option<String> = parent.map(|s| s.to_string());
+    let mut next_enclosing: Option<String> = enclosing_id.map(|s| s.to_string());
 
     match node.kind() {
         "function_definition" => {
@@ -42,7 +74,8 @@ fn walk(
                     NodeKind::Function
                 };
                 let short = qualify(parent, name);
-                push(input, name, &short, kind, node, src, class_vis, out);
+                let id = push(input, name, &short, kind, node, src, class_vis, out);
+                next_enclosing = Some(id);
             }
         }
         "class_specifier" => {
@@ -56,7 +89,9 @@ fn walk(
                     input,
                     this_short.as_deref(),
                     Visibility::Private,
+                    next_enclosing.as_deref(),
                     out,
+                    calls,
                 );
                 return;
             }
@@ -72,7 +107,9 @@ fn walk(
                     input,
                     this_short.as_deref(),
                     Visibility::Public,
+                    next_enclosing.as_deref(),
                     out,
+                    calls,
                 );
                 return;
             }
@@ -98,19 +135,31 @@ fn walk(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, src, input, this_short.as_deref(), class_vis, out);
+        walk(
+            child,
+            src,
+            input,
+            this_short.as_deref(),
+            class_vis,
+            next_enclosing.as_deref(),
+            out,
+            calls,
+        );
     }
 }
 
 /// Walk the body of a class/struct, tracking access labels (`public:`,
 /// `private:`, `protected:`) that apply to subsequent members.
+#[allow(clippy::too_many_arguments)]
 fn walk_class_body(
     container: TsNode,
     src: &[u8],
     input: &ExtractInput<'_>,
     parent: Option<&str>,
     initial: Visibility,
+    enclosing_id: Option<&str>,
     out: &mut Vec<Node>,
+    calls: &mut Vec<CallSite>,
 ) {
     // The body is a `field_declaration_list`.
     let body = container.child_by_field_name("body");
@@ -132,7 +181,37 @@ fn walk_class_body(
             continue;
         }
         // Recurse with current access level as class_vis.
-        walk(child, src, input, parent, Some(current), out);
+        walk(
+            child,
+            src,
+            input,
+            parent,
+            Some(current),
+            enclosing_id,
+            out,
+            calls,
+        );
+    }
+}
+
+fn cpp_callee_name(node: TsNode, src: &[u8]) -> Option<String> {
+    match node.kind() {
+        "identifier" | "field_identifier" => std::str::from_utf8(&src[node.byte_range()])
+            .ok()
+            .map(String::from),
+        "field_expression" => node
+            .child_by_field_name("field")
+            .and_then(|n| std::str::from_utf8(&src[n.byte_range()]).ok())
+            .map(String::from),
+        "qualified_identifier" => node
+            .child_by_field_name("name")
+            .and_then(|n| std::str::from_utf8(&src[n.byte_range()]).ok())
+            .map(String::from),
+        "template_function" => node
+            .child_by_field_name("name")
+            .and_then(|n| std::str::from_utf8(&src[n.byte_range()]).ok())
+            .map(String::from),
+        _ => None,
     }
 }
 
@@ -153,13 +232,13 @@ fn push(
     src: &[u8],
     class_vis: Option<Visibility>,
     out: &mut Vec<Node>,
-) {
+) -> String {
     let qname = format!("{}::{}", input.path, short);
     let id = node_id(input.path, &qname);
     let start = ts.start_position();
     let end = ts.end_position();
     let mut n = Node::new(
-        id,
+        id.clone(),
         kind,
         name.to_string(),
         qname,
@@ -183,6 +262,7 @@ fn push(
         }
     }
     out.push(n);
+    id
 }
 
 fn safe_slice(src: &[u8], range: std::ops::Range<usize>) -> &str {

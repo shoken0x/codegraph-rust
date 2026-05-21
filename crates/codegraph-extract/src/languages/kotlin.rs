@@ -1,6 +1,6 @@
 //! Kotlin extractor (tree-sitter-kotlin-ng grammar).
 
-use crate::{node_id, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, Result};
 use codegraph_core::{Node, NodeKind, Visibility};
 use tree_sitter::{Node as TsNode, Parser};
 
@@ -16,10 +16,20 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
             path: input.path.to_string(),
         })?;
     let mut nodes = Vec::new();
+    let mut call_sites = Vec::new();
     let bytes = input.source.as_bytes();
-    walk(tree.root_node(), bytes, input, None, &mut nodes);
+    walk(
+        tree.root_node(),
+        bytes,
+        input,
+        None,
+        None,
+        &mut nodes,
+        &mut call_sites,
+    );
     Ok(ExtractResult {
         nodes,
+        call_sites,
         ..Default::default()
     })
 }
@@ -29,8 +39,27 @@ fn walk(
     src: &[u8],
     input: &ExtractInput<'_>,
     parent: Option<&str>,
+    enclosing_id: Option<&str>,
     out: &mut Vec<Node>,
+    calls: &mut Vec<CallSite>,
 ) {
+    // Kotlin call_expression: function field is either a `simple_identifier` or
+    // a `navigation_expression` (`foo.bar`). We take the last identifier.
+    if let Some(enc) = enclosing_id {
+        if node.kind() == "call_expression" {
+            if let Some(name) = kt_callee_name(node, src) {
+                let start = node.start_position();
+                calls.push(CallSite {
+                    enclosing_id: enc.to_string(),
+                    name,
+                    file_path: input.path.to_string(),
+                    start_line: (start.row as u32) + 1,
+                    start_column: start.column as u32,
+                });
+            }
+        }
+    }
+
     // tree-sitter-kotlin-ng collapses class / interface / enum class under
     // `class_declaration`, distinguished by an anonymous keyword child.
     // `object_declaration` is its own node; `function_declaration` covers
@@ -43,6 +72,7 @@ fn walk(
         _ => None,
     };
 
+    let mut next_enclosing: Option<String> = enclosing_id.map(|s| s.to_string());
     let this_short = if let Some(k) = kind {
         if let Some(name) = name_of(node, src) {
             let short = match parent {
@@ -54,7 +84,7 @@ fn walk(
             let start = node.start_position();
             let end = node.end_position();
             let mut n = Node::new(
-                id,
+                id.clone(),
                 k,
                 name.to_string(),
                 qname,
@@ -72,6 +102,9 @@ fn walk(
             n.visibility = kt_visibility(node, src);
             n.type_parameters = kt_type_parameters(node, src);
             out.push(n);
+            if k == NodeKind::Function {
+                next_enclosing = Some(id.clone());
+            }
             Some(short)
         } else {
             None
@@ -82,8 +115,60 @@ fn walk(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, src, input, this_short.as_deref(), out);
+        walk(
+            child,
+            src,
+            input,
+            this_short.as_deref(),
+            next_enclosing.as_deref(),
+            out,
+            calls,
+        );
     }
+}
+
+fn kt_callee_name(node: TsNode, src: &[u8]) -> Option<String> {
+    // tree-sitter-kotlin-ng: call_expression has children including the callee
+    // expression. Walk children looking for simple_identifier / identifier or
+    // navigation_expression (which itself ends in an identifier).
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        match child.kind() {
+            "simple_identifier" | "identifier" => {
+                return std::str::from_utf8(&src[child.byte_range()])
+                    .ok()
+                    .map(String::from);
+            }
+            "navigation_expression" => {
+                // The selector child has the trailing identifier.
+                if let Some(sel) = child.child_by_field_name("selector") {
+                    let mut c2 = sel.walk();
+                    for g in sel.children(&mut c2) {
+                        if matches!(g.kind(), "simple_identifier" | "identifier") {
+                            return std::str::from_utf8(&src[g.byte_range()])
+                                .ok()
+                                .map(String::from);
+                        }
+                    }
+                }
+                // Fallback: scan all descendants for last identifier.
+                let mut last: Option<String> = None;
+                let mut c2 = child.walk();
+                for g in child.children(&mut c2) {
+                    if matches!(g.kind(), "simple_identifier" | "identifier") {
+                        if let Ok(s) = std::str::from_utf8(&src[g.byte_range()]) {
+                            last = Some(s.to_string());
+                        }
+                    }
+                }
+                if last.is_some() {
+                    return last;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn classify_class_decl(node: TsNode, src: &[u8]) -> NodeKind {

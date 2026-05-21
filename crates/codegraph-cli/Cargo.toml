@@ -20,11 +20,19 @@ codegraph-graph = { path = "../codegraph-graph" }
 codegraph-sync = { path = "../codegraph-sync" }
 codegraph-resolve = { path = "../codegraph-resolve" }
 codegraph-diff = { path = "../codegraph-diff" }
+codegraph-lsp = { path = "../codegraph-lsp" }
 clap = { version = "4", features = ["derive"] }
 serde_json = { workspace = true }
 anyhow = "1"
 walkdir = "2"
 sha2 = "0.10"
+
+[features]
+default = []
+# Enable real LSP-backed reference resolution via rust-analyzer.
+# Pulls in tokio + lsp-types; expect a binary-size delta of roughly
+# +50-80 MB compared to the default build.
+lsp = ["codegraph-lsp/lsp"]
 
 [dev-dependencies]
 assert_cmd = "2"

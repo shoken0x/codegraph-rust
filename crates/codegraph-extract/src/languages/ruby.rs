@@ -1,6 +1,6 @@
 //! Ruby extractor.
 
-use crate::{node_id, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, Result};
 use codegraph_core::{Node, NodeKind};
 use tree_sitter::{Node as TsNode, Parser};
 
@@ -15,10 +15,20 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
             path: input.path.to_string(),
         })?;
     let mut nodes = Vec::new();
+    let mut call_sites = Vec::new();
     let bytes = input.source.as_bytes();
-    walk(tree.root_node(), bytes, input, None, &mut nodes);
+    walk(
+        tree.root_node(),
+        bytes,
+        input,
+        None,
+        None,
+        &mut nodes,
+        &mut call_sites,
+    );
     Ok(ExtractResult {
         nodes,
+        call_sites,
         ..Default::default()
     })
 }
@@ -28,8 +38,29 @@ fn walk(
     src: &[u8],
     input: &ExtractInput<'_>,
     parent: Option<&str>,
+    enclosing_id: Option<&str>,
     out: &mut Vec<Node>,
+    calls: &mut Vec<CallSite>,
 ) {
+    // Ruby method invocation: `call` (with method field) or `identifier`
+    // that's a top-level call expression. We focus on `call` for now.
+    if let Some(enc) = enclosing_id {
+        if node.kind() == "call" {
+            if let Some(method_node) = node.child_by_field_name("method") {
+                if let Ok(s) = std::str::from_utf8(&src[method_node.byte_range()]) {
+                    let start = node.start_position();
+                    calls.push(CallSite {
+                        enclosing_id: enc.to_string(),
+                        name: s.to_string(),
+                        file_path: input.path.to_string(),
+                        start_line: (start.row as u32) + 1,
+                        start_column: start.column as u32,
+                    });
+                }
+            }
+        }
+    }
+
     let kind = match node.kind() {
         "method" => {
             if parent.is_some() {
@@ -44,6 +75,7 @@ fn walk(
         _ => None,
     };
 
+    let mut next_enclosing: Option<String> = enclosing_id.map(|s| s.to_string());
     let this_short = if let Some(k) = kind {
         if let Some(name) = name_of(node, src) {
             let short = match parent {
@@ -55,7 +87,7 @@ fn walk(
             let start = node.start_position();
             let end = node.end_position();
             let mut n = Node::new(
-                id,
+                id.clone(),
                 k,
                 name.to_string(),
                 qname,
@@ -75,6 +107,9 @@ fn walk(
                 n.signature = rb_signature(node, src);
             }
             out.push(n);
+            if matches!(k, NodeKind::Function | NodeKind::Method) {
+                next_enclosing = Some(id.clone());
+            }
             Some(short)
         } else {
             None
@@ -85,7 +120,15 @@ fn walk(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, src, input, this_short.as_deref(), out);
+        walk(
+            child,
+            src,
+            input,
+            this_short.as_deref(),
+            next_enclosing.as_deref(),
+            out,
+            calls,
+        );
     }
 }
 

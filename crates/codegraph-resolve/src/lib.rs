@@ -1,31 +1,56 @@
 //! Reference resolution for CodeGraph (Rust).
 //!
-//! Companion to `codegraph-extract`: takes the symbol/edge graph
-//! the extractors produced and tries to bind unresolved references
-//! (currently just `Import` nodes) to concrete target nodes,
-//! emitting `Imports` edges.
+//! Companion to `codegraph-extract`: takes the symbol/edge graph the
+//! extractors produced and binds unresolved references to concrete
+//! target nodes, emitting typed `Edge` rows back into the DB.
 //!
-//! ## Scope (v1)
+//! ## Scope (as of v0.3.4)
 //!
-//! - `tsconfig.json` path alias parsing ([`path_alias`]).
-//! - Name-based candidate matching with file-path proximity
-//!   ranking ([`name_matcher`]).
-//! - A `resolve_imports` driver that walks `Import` nodes in the DB
-//!   and writes one `Imports` edge per best match.
+//! Four resolver passes ship today, all driven from `cmd_index` and
+//! the `codegraph_resolve` MCP tool:
 //!
-//! ## Caveats
+//! - [`resolve_imports`] — walks every `Import` node and writes one
+//!   `Imports` edge to the best name+path match. Import nodes are
+//!   emitted by 5 language extractors (TS, Python, Rust, Go, Liquid).
+//! - [`resolve_calls`] — walks `unresolved_refs` rows with
+//!   `reference_kind = 'call'` (extracted by 14 languages: Rust /
+//!   Python / Go / Java / C / C++ / C# / PHP / Ruby / Swift / Kotlin /
+//!   Scala plus best-effort Dart / Pascal) and writes `Calls` edges
+//!   to the best Function/Method target.
+//! - [`resolve_inheritance`] — walks `unresolved_refs` rows with
+//!   `reference_kind in ('extends','implements')` (7 languages: TS /
+//!   Python / Rust / Java / C# / PHP / Swift) and writes `Extends` or
+//!   `Implements` edges. The edge kind is chosen by the target
+//!   `NodeKind` (Interface/Trait/Protocol → Implements; Class/Struct
+//!   → Extends), so syntactically-ambiguous languages like C# get
+//!   semantically correct edges.
+//! - [`all_frameworks`] + [`FrameworkResolver::resolve`] — 15
+//!   framework resolvers (Express / Django / Rails / FastAPI / Flask /
+//!   Laravel / Spring / Gin / Actix / Axum / ASP.NET / SvelteKit /
+//!   Vapor / React / Vue) that regex-scan source for literal route
+//!   paths and emit `Route` nodes + `References` edges.
 //!
-//! The current extractors don't yet emit `Import` nodes, so running
-//! [`resolve_imports`] against a freshly indexed real project is
-//! effectively a no-op. Tests in this crate seed the DB with
-//! synthetic `Import` + target nodes via `Database::upsert_node`
-//! and assert the resolver writes the expected edges. Fixing the
-//! extractors is deliberately a separate scope.
+//! ## Confidence scoring (v0.3.4 R9-lite)
 //!
-//! The driver de-duplicates: re-running [`resolve_imports`] over the
+//! Every edge written by these resolvers carries a
+//! `{"confidence": "high|medium|low"}` JSON metadata tag derived
+//! from [`name_matcher`]'s score:
+//!
+//! - **high** — target is in the same directory as the caller
+//! - **medium** — target shares a path prefix
+//! - **low** — name match anywhere in the index (treat as a hint)
+//!
+//! The MCP `_explore` tool surfaces `⚠ low confidence` on low-score
+//! edges so consumers can fall back. Future LSP-backed resolution
+//! will write `confidence: "exact"` from the same field.
+//!
+//! ## Idempotency
+//!
+//! All drivers de-duplicate via `edge_exists`: re-running over the
 //! same DB will not double-write the same `(source, target, kind)`
-//! edge. We keep an in-memory check (via `edges_from`) so the pass
-//! is idempotent.
+//! edge. The call-site and inheritance passes additionally clear
+//! their `unresolved_refs` rows after writing so repeat calls return
+//! 0.
 
 pub mod frameworks;
 pub mod name_matcher;
@@ -39,6 +64,25 @@ pub use types::{ResolvedRef, UnresolvedRef};
 
 use codegraph_core::{Edge, EdgeKind, NodeKind, Provenance};
 use codegraph_db::{Database, Result};
+
+/// Map a `NameMatcher` score (1–3) to a wire-stable confidence label.
+/// Embedded in `Edge.metadata` as `{ "confidence": "high|medium|low" }`
+/// so clients (Claude, `_explore`) can warn when an edge was inferred
+/// from a "name appears anywhere in the index" guess rather than a
+/// same-directory match. This is the R9-lite shim — the architectural
+/// seam for the future LSP-backed resolver, which will write
+/// `confidence: exact` from the same field.
+pub fn confidence_label(score: u32) -> &'static str {
+    match score {
+        s if s >= 3 => "high", // same directory as the caller
+        2 => "medium",         // shared path prefix
+        _ => "low",            // anywhere in the index
+    }
+}
+
+fn confidence_metadata(score: u32) -> Option<serde_json::Value> {
+    Some(serde_json::json!({ "confidence": confidence_label(score) }))
+}
 
 /// Walk every `Import` node in `db`, find the best target by name,
 /// and write an `Imports` edge for it.
@@ -71,7 +115,7 @@ pub fn resolve_imports(db: &Database) -> Result<usize> {
             source: import.id.clone(),
             target: best.node.id.clone(),
             kind: EdgeKind::Imports,
-            metadata: None,
+            metadata: confidence_metadata(best.score),
             line: Some(import.start_line),
             column: Some(import.start_column),
             provenance: Some(Provenance::Heuristic),
@@ -103,7 +147,13 @@ fn list_import_nodes(db: &Database) -> Result<Vec<codegraph_core::Node>> {
     terms.push("name:_*".to_string());
     let query = terms.join(" OR ");
 
-    let rows = db.search_nodes(&query, 100_000)?;
+    // v0.4.0: page through `search_nodes_all` instead of capping at a
+    // fixed limit. Peak memory bounded to one 50k page; total result
+    // size scales with the project. The hard 5M safety brake exists
+    // to catch runaway queries — real projects with that many Import
+    // nodes don't exist, and if one does we want to crash audibly
+    // rather than silently truncate.
+    let rows = db.search_nodes_all(&query, Some(5_000_000))?;
     Ok(rows
         .into_iter()
         .filter(|n| n.kind == NodeKind::Import)
@@ -154,7 +204,7 @@ pub fn resolve_calls(db: &Database) -> Result<usize> {
             source: site.from_node_id.clone(),
             target: best.node.id.clone(),
             kind: EdgeKind::Calls,
-            metadata: None,
+            metadata: confidence_metadata(best.score),
             line: Some(site.line),
             column: Some(site.col),
             provenance: Some(Provenance::Heuristic),
@@ -168,6 +218,74 @@ pub fn resolve_calls(db: &Database) -> Result<usize> {
     // grow the `unresolved_refs` table without bound.
     db.clear_call_sites()?;
 
+    Ok(written)
+}
+
+/// Walk every pending inheritance ref (extractor-emitted, reference_kind in
+/// {'extends','implements'}) and write `Extends` / `Implements` edges to the
+/// best-matching Class / Interface / Trait / Protocol / Struct target.
+/// Idempotent — existing edges are skipped. Clears the rows it processed.
+pub fn resolve_inheritance(db: &Database) -> Result<usize> {
+    let refs = db.list_inheritance_refs()?;
+    let mut written = 0usize;
+
+    for r in &refs {
+        if db.get_node(&r.from_node_id)?.is_none() {
+            continue;
+        }
+        let matcher = NameMatcher::new(db);
+        let candidates = matcher.find(&r.file_path, &r.name, 8)?;
+        let best = candidates.into_iter().find(|c| {
+            matches!(
+                c.node.kind,
+                NodeKind::Class
+                    | NodeKind::Interface
+                    | NodeKind::Trait
+                    | NodeKind::Protocol
+                    | NodeKind::Struct
+            ) && c.node.id != r.from_node_id
+        });
+        let Some(best) = best else {
+            continue;
+        };
+
+        // Override the extractor's syntactic guess using the actual target
+        // NodeKind: an Interface/Trait/Protocol target ALWAYS yields an
+        // `Implements` edge, a Class/Struct target ALWAYS yields `Extends`,
+        // regardless of what the extractor wrote. Most languages
+        // syntactically distinguish (TS / Java / PHP `extends` vs
+        // `implements`), but C#'s `class Foo : IComparable, IDisposable`
+        // syntax is ambiguous — the extractor's "first→Extends" heuristic
+        // mislabels interface-only base lists. Resolving by target kind
+        // makes the edge semantics correct for every language.
+        let edge_kind = match best.node.kind {
+            NodeKind::Interface | NodeKind::Trait | NodeKind::Protocol => EdgeKind::Implements,
+            NodeKind::Class | NodeKind::Struct => EdgeKind::Extends,
+            _ => match r.reference_kind.as_str() {
+                "extends" => EdgeKind::Extends,
+                "implements" => EdgeKind::Implements,
+                _ => continue,
+            },
+        };
+
+        if edge_exists(db, &r.from_node_id, &best.node.id, edge_kind)? {
+            continue;
+        }
+
+        let edge = Edge {
+            source: r.from_node_id.clone(),
+            target: best.node.id.clone(),
+            kind: edge_kind,
+            metadata: confidence_metadata(best.score),
+            line: Some(r.line),
+            column: Some(r.col),
+            provenance: Some(Provenance::Heuristic),
+        };
+        db.upsert_edge(&edge)?;
+        written += 1;
+    }
+
+    db.clear_inheritance_refs()?;
     Ok(written)
 }
 

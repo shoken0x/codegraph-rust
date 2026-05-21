@@ -114,9 +114,15 @@ key does not.
 ## 6. Wire compatibility
 
 `Compare-Object` of `codegraph\src\db\schema.sql` against
-`codegraph-rs\crates\codegraph-db\schema.sql` returned **zero diff** —
-tables, indexes, FTS5 virtual table, triggers, and project_metadata are
-byte-identical.
+`codegraph-rs\crates\codegraph-db\schema.sql` returned **functionally
+identical** schemas — tables, indexes, FTS5 virtual table, triggers, and
+project_metadata are byte-for-byte the same. Two intentional Rust-side
+divergences exist that do NOT affect canonical-JSON diff output: (1) the
+Rust schema uses `INSERT OR IGNORE INTO schema_versions(...)` for
+idempotency on re-open (TS uses a plain INSERT relying on first-open
+semantics); (2) one comment line uses a Unicode em-dash where TS uses
+two ASCII hyphens. Both are detected by the v0.3.3 audit; neither
+affects rows produced or compared by `codegraph diff`.
 
 `NodeKind` and `EdgeKind` enum strings match: Rust uses
 `#[serde(rename_all = "snake_case")]` (`...\codegraph-core\src\node_kind.rs:8`)
@@ -146,7 +152,7 @@ file inside is wire-compatible but you would have to copy it across.
 | MCP tools | 9 (incl. `_explore`) | 10 (no `_explore`, +`_resolve`/`_languages`) | different |
 | CLI subcommands | +`unlock` | +`diff`, +`resolve` | different |
 | Installer targets | 4 | 5 (+Claude Desktop) | ahead |
-| DB schema | ✅ | ✅ byte-identical | parity |
+| DB schema | ✅ | ✅ functionally identical (2 Rust-only idempotency tweaks) | parity |
 | NodeKind/EdgeKind wire enums | ✅ | ✅ snake_case match | parity |
 | `codegraph diff` golden harness | ❌ | ✅ | ahead |
 | Delphi DFM extractor | ✅ | ❌ | gap |

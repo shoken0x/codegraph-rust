@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin.json",
   "name": "codegraph-rust",
-  "version": "0.3.0",
+  "version": "0.5.2",
   "description": "Local-first code intelligence. Indexes 21 languages with tree-sitter, exposes a knowledge graph to Claude over MCP, ships 3 skills that teach Claude when to use which tool.",
   "homepage": "https://github.com/peterctwang/codegraph-rust-public",
   "repository": "https://github.com/peterctwang/codegraph-rust-public",
@@ -34,7 +34,7 @@
     "codegraph-rust": {
       "command": "codegraph-rust",
       "args": ["serve", "--path", "${workspaceFolder}"],
-      "description": "Tree-sitter-backed semantic code index. Tools: codegraph_search, codegraph_get_node, codegraph_callers, codegraph_callees, codegraph_impact, codegraph_status, codegraph_files, codegraph_resolve, codegraph_languages, codegraph_context."
+      "description": "Tree-sitter-backed semantic code index. Tools: codegraph_search, codegraph_get_node, codegraph_callers, codegraph_callees, codegraph_impact, codegraph_status, codegraph_files, codegraph_resolve, codegraph_languages, codegraph_context, codegraph_explore."
     }
   },
   "requirements": {

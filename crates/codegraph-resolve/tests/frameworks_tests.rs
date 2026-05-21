@@ -10,7 +10,8 @@ use codegraph_db::Database;
 use codegraph_resolve::frameworks::{
     detect_frameworks, ActixResolver, AspNetResolver, AxumResolver, DjangoResolver,
     ExpressResolver, FastApiResolver, FlaskResolver, FrameworkResolver, GinResolver,
-    LaravelResolver, RailsResolver, SpringResolver, SvelteKitResolver, VaporResolver,
+    LaravelResolver, RailsResolver, ReactResolver, SpringResolver, SvelteKitResolver,
+    VaporResolver, VueResolver,
 };
 use std::fs;
 use tempfile::TempDir;
@@ -810,6 +811,252 @@ fn vapor_resolves_get_route() {
         .filter(|n| n.kind == NodeKind::Route)
         .collect();
     assert!(routes.iter().any(|r| r.name == "GET /users"));
+}
+
+// ---- React Router ----
+
+#[test]
+fn react_finds_route_paths() {
+    let (tmp, db) = open_db();
+    let dir = tmp.path().join("src");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("App.tsx");
+    fs::write(
+        &file,
+        "import { Routes, Route } from 'react-router-dom';\n\nexport function App() {\n  return (\n    <Routes>\n      <Route path=\"/users\" element={<UserList />} />\n      <Route path='/items/:id' element={<ItemDetail />} />\n    </Routes>\n  );\n}\n",
+    )
+    .unwrap();
+    let p = file.to_str().unwrap().replace('\\', "/");
+    db.upsert_node(&mk_node(
+        "rt-mod",
+        NodeKind::Module,
+        "App",
+        &p,
+        Language::Tsx,
+    ))
+    .unwrap();
+
+    let r = ReactResolver;
+    assert!(r.detect(&db), "react should detect via react-router import");
+    let written = r.resolve(&db).unwrap();
+    assert!(written >= 2, "expected >=2 routes, got {written}");
+
+    let edges = db.edges_from("rt-mod").unwrap();
+    assert!(edges.iter().any(|e| e.kind == EdgeKind::References));
+    let routes: Vec<_> = db
+        .search_nodes("name:GET*", 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == NodeKind::Route)
+        .collect();
+    assert!(
+        routes.iter().any(|r| r.name == "GET /users"),
+        "expected GET /users, got {:?}",
+        routes.iter().map(|r| &r.name).collect::<Vec<_>>()
+    );
+    assert!(routes.iter().any(|r| r.name == "GET /items/:id"));
+}
+
+#[test]
+fn react_finds_object_literal_routes() {
+    let (tmp, db) = open_db();
+    let dir = tmp.path().join("src");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("router.tsx");
+    fs::write(
+        &file,
+        "import { createBrowserRouter } from 'react-router-dom';\n\nexport const router = createBrowserRouter([\n  { path: '/dashboard', element: <Dashboard /> },\n  { path: '/profile', element: <Profile /> },\n]);\n",
+    )
+    .unwrap();
+    let p = file.to_str().unwrap().replace('\\', "/");
+    db.upsert_node(&mk_node(
+        "rt-obj",
+        NodeKind::Module,
+        "router",
+        &p,
+        Language::Tsx,
+    ))
+    .unwrap();
+
+    let r = ReactResolver;
+    assert!(r.detect(&db));
+    let written = r.resolve(&db).unwrap();
+    assert!(written >= 2, "expected >=2 routes, got {written}");
+
+    let routes: Vec<_> = db
+        .search_nodes("name:GET*", 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == NodeKind::Route)
+        .collect();
+    assert!(routes.iter().any(|r| r.name == "GET /dashboard"));
+    assert!(routes.iter().any(|r| r.name == "GET /profile"));
+}
+
+#[test]
+fn react_skips_when_source_unavailable() {
+    let (_tmp, db) = open_db();
+    db.upsert_node(&mk_node(
+        "rt-ghost",
+        NodeKind::Module,
+        "App",
+        "src/missing/App.tsx",
+        Language::Tsx,
+    ))
+    .unwrap();
+
+    let r = ReactResolver;
+    assert_eq!(r.resolve(&db).unwrap(), 0);
+}
+
+// ---- Vue Router ----
+
+#[test]
+fn vue_finds_route_paths() {
+    let (tmp, db) = open_db();
+    let dir = tmp.path().join("src");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("router.ts");
+    fs::write(
+        &file,
+        "import { createRouter, createWebHistory } from 'vue-router';\nimport UserList from './UserList.vue';\nimport About from './About.vue';\n\nconst routes = [\n  { path: '/users', component: UserList },\n  { path: '/about', component: About },\n];\n\nexport default createRouter({ history: createWebHistory(), routes });\n",
+    )
+    .unwrap();
+    let p = file.to_str().unwrap().replace('\\', "/");
+    db.upsert_node(&mk_node(
+        "vu-mod",
+        NodeKind::Module,
+        "router",
+        &p,
+        Language::Typescript,
+    ))
+    .unwrap();
+
+    let r = VueResolver;
+    assert!(r.detect(&db), "vue should detect via vue-router import");
+    let written = r.resolve(&db).unwrap();
+    assert!(written >= 2, "expected >=2 routes, got {written}");
+
+    let edges = db.edges_from("vu-mod").unwrap();
+    assert!(edges.iter().any(|e| e.kind == EdgeKind::References));
+    let routes: Vec<_> = db
+        .search_nodes("name:GET*", 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == NodeKind::Route)
+        .collect();
+    assert!(
+        routes.iter().any(|r| r.name == "GET /users"),
+        "expected GET /users, got {:?}",
+        routes.iter().map(|r| &r.name).collect::<Vec<_>>()
+    );
+    assert!(routes.iter().any(|r| r.name == "GET /about"));
+}
+
+#[test]
+fn vue_detects_via_dot_vue_file() {
+    let (_tmp, db) = open_db();
+    db.upsert_node(&mk_node(
+        "v1",
+        NodeKind::Component,
+        "App",
+        "src/App.vue",
+        Language::Vue,
+    ))
+    .unwrap();
+
+    let r = VueResolver;
+    assert!(r.detect(&db));
+}
+
+#[test]
+fn vue_skips_when_source_unavailable() {
+    let (_tmp, db) = open_db();
+    db.upsert_node(&mk_node(
+        "vu-ghost",
+        NodeKind::Module,
+        "router",
+        "src/missing/router.ts",
+        Language::Typescript,
+    ))
+    .unwrap();
+
+    let r = VueResolver;
+    assert_eq!(r.resolve(&db).unwrap(), 0);
+}
+
+// v0.4.0 G: resolvers can share one pre-fetched node snapshot instead
+// of each calling `list_all_nodes` (a wide FTS5 prefix-disjunction
+// scan) themselves. The cached-path output must match what running
+// `resolve(&db)` per-resolver produces.
+#[test]
+fn resolve_with_nodes_shares_node_snapshot_across_resolvers() {
+    use codegraph_resolve::frameworks::list_all_nodes;
+
+    let (tmp, db) = open_db();
+
+    // Express handler: app.get('/users', ...).
+    let ex_dir = tmp.path().join("src").join("routes");
+    fs::create_dir_all(&ex_dir).unwrap();
+    let ex_file = ex_dir.join("users.ts");
+    fs::write(&ex_file, "app.get('/users', getUsers);\n").unwrap();
+    let ex_path = ex_file.to_str().unwrap().replace('\\', "/");
+    db.upsert_node(&mk_node(
+        "ex-fn",
+        NodeKind::Function,
+        "getUsers",
+        &ex_path,
+        Language::Typescript,
+    ))
+    .unwrap();
+
+    // React Router router module.
+    let rc_dir = tmp.path().join("src2");
+    fs::create_dir_all(&rc_dir).unwrap();
+    let rc_file = rc_dir.join("router.tsx");
+    fs::write(
+        &rc_file,
+        "import { createBrowserRouter } from 'react-router-dom';\nconst router = createBrowserRouter([\n  { path: '/dashboard', element: <Dash /> },\n]);\n",
+    )
+    .unwrap();
+    let rc_path = rc_file.to_str().unwrap().replace('\\', "/");
+    db.upsert_node(&mk_node(
+        "rc-mod",
+        NodeKind::Module,
+        "router",
+        &rc_path,
+        Language::Tsx,
+    ))
+    .unwrap();
+
+    // Pre-fetch once — what cmd_index / cmd_resolve / tool_resolve do.
+    let all_nodes = list_all_nodes(&db).unwrap();
+    assert!(!all_nodes.is_empty());
+
+    let express = ExpressResolver;
+    let react = ReactResolver;
+    let ex_written = express.resolve_with_nodes(&db, &all_nodes).unwrap();
+    let rc_written = react.resolve_with_nodes(&db, &all_nodes).unwrap();
+
+    assert!(
+        ex_written >= 1,
+        "expected >=1 express route, got {ex_written}"
+    );
+    assert!(
+        rc_written >= 1,
+        "expected >=1 react route, got {rc_written}"
+    );
+
+    // Edges must land on the same handler nodes as the legacy
+    // per-resolver path would have produced.
+    let ex_edges = db.edges_from("ex-fn").unwrap();
+    assert!(ex_edges.iter().any(|e| e.kind == EdgeKind::References));
+    let rc_edges = db.edges_from("rc-mod").unwrap();
+    assert!(rc_edges.iter().any(|e| e.kind == EdgeKind::References));
+
+    // Re-running with the same cache must be idempotent.
+    assert_eq!(express.resolve_with_nodes(&db, &all_nodes).unwrap(), 0);
+    assert_eq!(react.resolve_with_nodes(&db, &all_nodes).unwrap(), 0);
 }
 
 #[test]

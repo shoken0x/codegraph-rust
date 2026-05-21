@@ -14,7 +14,7 @@
 //! - Directives like `inline;` / `overload;` are surfaced as `procAttribute`
 //!   nodes and exposed via the `decorators` field for symmetry with other langs.
 
-use crate::{node_id, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, Result};
 use codegraph_core::{Node, NodeKind, Visibility};
 use tree_sitter::{Node as TsNode, Parser};
 
@@ -30,23 +30,55 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
             path: input.path.to_string(),
         })?;
     let mut nodes = Vec::new();
+    let mut call_sites = Vec::new();
     let bytes = input.source.as_bytes();
-    walk(tree.root_node(), bytes, input, None, None, &mut nodes);
+    walk(
+        tree.root_node(),
+        bytes,
+        input,
+        None,
+        None,
+        None,
+        &mut nodes,
+        &mut call_sites,
+    );
     Ok(ExtractResult {
         nodes,
+        call_sites,
         ..Default::default()
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     node: TsNode,
     src: &[u8],
     input: &ExtractInput<'_>,
     parent: Option<&str>,
     class_vis: Option<Visibility>,
+    enclosing_id: Option<&str>,
     out: &mut Vec<Node>,
+    calls: &mut Vec<CallSite>,
 ) {
+    // Pascal `exprCall` represents a procedure/function call. The first
+    // identifier child is the callee name.
+    if let Some(enc) = enclosing_id {
+        if matches!(node.kind(), "exprCall" | "procedure_call" | "function_call") {
+            if let Some(name) = pas_callee_name(node, src) {
+                let start = node.start_position();
+                calls.push(CallSite {
+                    enclosing_id: enc.to_string(),
+                    name,
+                    file_path: input.path.to_string(),
+                    start_line: (start.row as u32) + 1,
+                    start_column: start.column as u32,
+                });
+            }
+        }
+    }
+
     let mut this_short: Option<String> = parent.map(|s| s.to_string());
+    let mut next_enclosing: Option<String> = enclosing_id.map(|s| s.to_string());
 
     match node.kind() {
         "defProc" | "declProc" => {
@@ -64,7 +96,10 @@ fn walk(
                         NodeKind::Function
                     };
                     let short = qualify(parent, name);
-                    push(input, name, &short, kind, node, src, class_vis, out);
+                    let id = push(input, name, &short, kind, node, src, class_vis, out);
+                    if node.kind() == "defProc" {
+                        next_enclosing = Some(id);
+                    }
                 }
             }
         }
@@ -75,7 +110,15 @@ fn walk(
                     let short = qualify(parent, name);
                     push(input, name, &short, NodeKind::Class, node, src, None, out);
                     this_short = Some(short);
-                    walk_class_body(class_node, src, input, this_short.as_deref(), out);
+                    walk_class_body(
+                        class_node,
+                        src,
+                        input,
+                        this_short.as_deref(),
+                        next_enclosing.as_deref(),
+                        out,
+                        calls,
+                    );
                     return;
                 }
             }
@@ -85,16 +128,69 @@ fn walk(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, src, input, this_short.as_deref(), class_vis, out);
+        walk(
+            child,
+            src,
+            input,
+            this_short.as_deref(),
+            class_vis,
+            next_enclosing.as_deref(),
+            out,
+            calls,
+        );
     }
 }
 
+fn pas_callee_name(node: TsNode, src: &[u8]) -> Option<String> {
+    // Look for the first identifier child (the callee name). For
+    // `obj.method(args)` the tree exposes `exprBinary` shapes which we don't
+    // attempt to chase ??take the leftmost identifier as a best effort.
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        match child.kind() {
+            "identifier" => {
+                return std::str::from_utf8(&src[child.byte_range()])
+                    .ok()
+                    .map(String::from);
+            }
+            "exprDot" | "exprBinary" => {
+                // Right side is typically the method name in `obj.method`.
+                if let Some(right) = child.child_by_field_name("right") {
+                    if right.kind() == "identifier" {
+                        return std::str::from_utf8(&src[right.byte_range()])
+                            .ok()
+                            .map(String::from);
+                    }
+                }
+                // Fallback: scan for last identifier descendant.
+                let mut last: Option<String> = None;
+                let mut c2 = child.walk();
+                for g in child.children(&mut c2) {
+                    if g.kind() == "identifier" {
+                        if let Ok(s) = std::str::from_utf8(&src[g.byte_range()]) {
+                            last = Some(s.to_string());
+                        }
+                    }
+                }
+                if last.is_some() {
+                    return last;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
 fn walk_class_body(
     class_node: TsNode,
     src: &[u8],
     input: &ExtractInput<'_>,
     parent: Option<&str>,
+    enclosing_id: Option<&str>,
     out: &mut Vec<Node>,
+    calls: &mut Vec<CallSite>,
 ) {
     // `declClass` contains zero-or-more `declSection` children, each prefixed
     // by an access keyword (kPublic / kPrivate / kProtected / kPublished).
@@ -115,7 +211,7 @@ fn walk_class_body(
         }
         let mut sc2 = section.walk();
         for c in section.children(&mut sc2) {
-            walk(c, src, input, parent, Some(vis), out);
+            walk(c, src, input, parent, Some(vis), enclosing_id, out, calls);
         }
     }
 }
@@ -137,13 +233,13 @@ fn push(
     src: &[u8],
     class_vis: Option<Visibility>,
     out: &mut Vec<Node>,
-) {
+) -> String {
     let qname = format!("{}::{}", input.path, short);
     let id = node_id(input.path, &qname);
     let start = ts.start_position();
     let end = ts.end_position();
     let mut n = Node::new(
-        id,
+        id.clone(),
         kind,
         name.to_string(),
         qname,
@@ -161,6 +257,7 @@ fn push(
     n.type_parameters = pas_type_parameters(ts, src);
     n.visibility = class_vis.or(Some(Visibility::Public));
     out.push(n);
+    id
 }
 
 fn safe_slice(src: &[u8], range: std::ops::Range<usize>) -> &str {

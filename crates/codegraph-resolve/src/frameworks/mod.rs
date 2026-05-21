@@ -32,6 +32,7 @@
 //! dependency on raw source. A future iteration can backfill exact
 //! paths once an extractor surfaces them.
 
+use codegraph_core::Node;
 use codegraph_db::{Database, Result};
 
 mod actix;
@@ -44,9 +45,11 @@ mod flask;
 mod gin;
 mod laravel;
 mod rails;
+mod react;
 mod spring;
 mod sveltekit;
 mod vapor;
+mod vue;
 
 pub use actix::ActixResolver;
 pub use aspnet::AspNetResolver;
@@ -58,9 +61,11 @@ pub use flask::FlaskResolver;
 pub use gin::GinResolver;
 pub use laravel::LaravelResolver;
 pub use rails::RailsResolver;
+pub use react::ReactResolver;
 pub use spring::SpringResolver;
 pub use sveltekit::SvelteKitResolver;
 pub use vapor::VaporResolver;
+pub use vue::VueResolver;
 
 /// One framework's route-resolution strategy.
 pub trait FrameworkResolver: Send + Sync {
@@ -76,6 +81,20 @@ pub trait FrameworkResolver: Send + Sync {
     /// `References` edges. Returns the number of `References` edges
     /// newly written.
     fn resolve(&self, db: &Database) -> Result<usize>;
+
+    /// Same as [`resolve`](Self::resolve) but uses a pre-fetched node
+    /// snapshot instead of calling [`list_all_nodes`] itself. Callers
+    /// that run many resolvers in a row (the `cmd_index`,
+    /// `cmd_resolve`, and MCP `tool_resolve` loops) should fetch nodes
+    /// once and pass the same slice to every resolver — this avoids
+    /// re-running the wide FTS5 prefix-disjunction scan once per
+    /// framework. Audit v0.3.4 finding G / v0.4.0 G.
+    ///
+    /// Default impl ignores the cache and delegates to `resolve(db)`
+    /// so resolvers that don't opt in keep working.
+    fn resolve_with_nodes(&self, db: &Database, _all_nodes: &[Node]) -> Result<usize> {
+        self.resolve(db)
+    }
 }
 
 /// Return one fresh resolver instance per known framework, in stable
@@ -95,8 +114,10 @@ pub fn all_frameworks() -> Vec<Box<dyn FrameworkResolver>> {
         Box::new(ActixResolver),
         Box::new(AxumResolver),
         Box::new(AspNetResolver),
+        Box::new(ReactResolver),
         Box::new(SvelteKitResolver),
         Box::new(VaporResolver),
+        Box::new(VueResolver),
     ]
 }
 
@@ -114,7 +135,7 @@ pub fn detect_frameworks(db: &Database) -> Vec<Box<dyn FrameworkResolver>> {
 /// index. The single-codepoint prefix disjunction is the same trick
 /// `list_import_nodes` uses in `lib.rs` — `codegraph-db` does not
 /// expose a "list all nodes" API and these rules forbid adding one.
-pub(crate) fn list_all_nodes(db: &Database) -> Result<Vec<codegraph_core::Node>> {
+pub fn list_all_nodes(db: &Database) -> Result<Vec<codegraph_core::Node>> {
     let mut terms: Vec<String> = Vec::with_capacity(40);
     for c in 'a'..='z' {
         terms.push(format!("name:{c}*"));
@@ -124,62 +145,15 @@ pub(crate) fn list_all_nodes(db: &Database) -> Result<Vec<codegraph_core::Node>>
     }
     terms.push("name:_*".to_string());
     let query = terms.join(" OR ");
-    db.search_nodes(&query, 100_000)
+    db.search_nodes(&query, 1_000_000)
 }
 
-/// Shared helper: write one `Route` node + one `References` edge from
-/// `handler` to the new route, unless an equivalent edge already
-/// exists. Returns `true` iff a new edge was written.
-#[allow(dead_code)]
-pub(crate) fn emit_route(
-    db: &Database,
-    handler: &codegraph_core::Node,
-    framework: &str,
-    method: &str,
-    path_guess: &str,
-) -> Result<bool> {
-    use codegraph_core::{Edge, EdgeKind, Node, NodeKind, Provenance};
-
-    let route_id = format!("route:{framework}:{}", handler.id);
-    let route_name = format!("{method} {path_guess}");
-
-    // Idempotency: if we've already written this edge, bail out
-    // before touching the DB again.
-    let existing = db.edges_from(&handler.id)?;
-    if existing
-        .iter()
-        .any(|e| e.target == route_id && e.kind == EdgeKind::References)
-    {
-        return Ok(false);
-    }
-
-    let route_node = Node::new(
-        route_id.clone(),
-        NodeKind::Route,
-        route_name.clone(),
-        route_name,
-        handler.file_path.clone(),
-        handler.language,
-        handler.start_line,
-        handler.end_line,
-        handler.start_column,
-        handler.end_column,
-        handler.updated_at,
-    );
-    db.upsert_node(&route_node)?;
-
-    let edge = Edge {
-        source: handler.id.clone(),
-        target: route_id,
-        kind: EdgeKind::References,
-        metadata: None,
-        line: Some(handler.start_line),
-        column: Some(handler.start_column),
-        provenance: Some(Provenance::Heuristic),
-    };
-    db.upsert_edge(&edge)?;
-    Ok(true)
-}
+// `emit_route` (no suffix) was deleted in v0.3.5 — every framework
+// resolver migrated to `emit_route_with_suffix` in v0.3.0 (B agent) so
+// a single handler can fan out into multiple distinct routes when
+// source-text scanning finds multiple decorators / route literals.
+// The no-suffix variant has been `#[allow(dead_code)]` since v0.2.4
+// with zero callers. Audit v0.3.4 finding F.
 
 /// Like [`emit_route`] but disambiguates the synthetic route node id
 /// with `suffix`, so a single handler can fan out into multiple

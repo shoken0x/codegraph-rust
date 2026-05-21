@@ -1,6 +1,6 @@
 //! Rust extractor.
 
-use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, InheritanceRef, Result};
 use codegraph_core::{Node, NodeKind, Visibility};
 use tree_sitter::{Node as TsNode, Parser};
 
@@ -16,6 +16,7 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
         })?;
     let mut nodes = Vec::new();
     let mut call_sites = Vec::new();
+    let mut inheritance_refs = Vec::new();
     let bytes = input.source.as_bytes();
     let mut import_counter: u32 = 0;
     walk(
@@ -28,8 +29,13 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
         &mut import_counter,
         &mut nodes,
         &mut call_sites,
+        &mut inheritance_refs,
     );
-    Ok(ExtractResult { nodes, call_sites })
+    Ok(ExtractResult {
+        nodes,
+        call_sites,
+        inheritance_refs,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -43,6 +49,7 @@ fn walk(
     import_counter: &mut u32,
     out: &mut Vec<Node>,
     calls: &mut Vec<CallSite>,
+    inh: &mut Vec<InheritanceRef>,
 ) {
     if node.kind() == "use_declaration" {
         emit_rust_use(node, src, input, import_counter, out);
@@ -130,6 +137,31 @@ fn walk(
             }
         }
         next_inside_impl = true;
+        // `impl Trait for Type` → Implements edge from Type to Trait.
+        if let (Some(trait_node), Some(type_node)) = (
+            node.child_by_field_name("trait"),
+            node.child_by_field_name("type"),
+        ) {
+            if let (Some(trait_name), Some(type_name)) = (
+                rust_type_name(trait_node, src),
+                rust_type_name(type_node, src),
+            ) {
+                // Type id is computed from the file path + bare type name as
+                // the qualified name (matches how struct/enum/trait items get
+                // pushed above).
+                let qname = format!("{}::{}", input.path, type_name);
+                let from_id = node_id(input.path, &qname);
+                let start = node.start_position();
+                inh.push(InheritanceRef {
+                    from_node_id: from_id,
+                    name: trait_name,
+                    kind: "implements",
+                    file_path: input.path.to_string(),
+                    start_line: (start.row as u32) + 1,
+                    start_column: start.column as u32,
+                });
+            }
+        }
     }
 
     let mut cursor = node.walk();
@@ -144,7 +176,28 @@ fn walk(
             import_counter,
             out,
             calls,
+            inh,
         );
+    }
+}
+
+/// Render a Rust `type_identifier` / `scoped_type_identifier` / `generic_type`
+/// node as its bare top-level name (no generics, no path prefix).
+fn rust_type_name(node: TsNode, src: &[u8]) -> Option<String> {
+    match node.kind() {
+        "type_identifier" => std::str::from_utf8(&src[node.byte_range()])
+            .ok()
+            .map(|s| s.to_string()),
+        "scoped_type_identifier" => node
+            .child_by_field_name("name")
+            .and_then(|n| std::str::from_utf8(&src[n.byte_range()]).ok())
+            .map(|s| s.to_string()),
+        "generic_type" => node
+            .child_by_field_name("type")
+            .and_then(|n| rust_type_name(n, src)),
+        _ => std::str::from_utf8(&src[node.byte_range()])
+            .ok()
+            .map(|s| s.trim().to_string()),
     }
 }
 

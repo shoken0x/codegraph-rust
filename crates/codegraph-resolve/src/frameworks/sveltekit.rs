@@ -19,6 +19,7 @@
 //! Source-text scanning is best-effort — see `mod.rs::read_source`.
 
 use super::{emit_route_with_suffix, list_all_nodes, read_source, FrameworkResolver};
+use codegraph_core::Node;
 use codegraph_db::{Database, Result};
 use regex::Regex;
 use std::sync::OnceLock;
@@ -81,6 +82,10 @@ impl FrameworkResolver for SvelteKitResolver {
 
     fn resolve(&self, db: &Database) -> Result<usize> {
         let nodes = list_all_nodes(db)?;
+        self.resolve_with_nodes(db, &nodes)
+    }
+
+    fn resolve_with_nodes(&self, db: &Database, nodes: &[Node]) -> Result<usize> {
         let mut written = 0usize;
         for n in nodes.iter().filter(|n| under_routes(&n.file_path)) {
             if is_page_svelte(&n.file_path) {

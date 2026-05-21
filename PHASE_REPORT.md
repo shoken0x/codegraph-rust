@@ -2,9 +2,9 @@
 
 Tracks progress against [`RUST_REWRITE_PLAN.md`](../codegraph/RUST_REWRITE_PLAN.md).
 
-## ✅ Phases 0–5 complete · Released v0.2.5 · End-to-end Claude integration verified
+## ✅ Phases 0–5 complete · Released v0.3.4 · End-to-end Claude integration verified · ~99% TS parity
 
-**14 crates · 320+ tests passing · `cargo fmt --check` clean · `cargo clippy --workspace --all-targets -- -D warnings` clean.** Release binary ~33.6 MB per platform.
+**14 crates · 360+ tests passing · `cargo fmt --check` clean · `cargo clippy --workspace --all-targets -- -D warnings` clean.** Release binary ~33.6 MB per platform.
 
 ## Releases
 
@@ -17,7 +17,12 @@ Tracks progress against [`RUST_REWRITE_PLAN.md`](../codegraph/RUST_REWRITE_PLAN.
 | v0.2.2 | Migration trigger moved from init/serve to `main()` so every subcommand fires it. |
 | v0.2.3 | **MCP zod compliance**: drop responses for JSON-RPC notifications + parse errors (Claude Desktop's strict zod schema rejected `id: null` and any-reply-to-notification). |
 | v0.2.4 | **7-bug graph + search sweep** (full-coverage MCP tool test on this repo surfaced them). #1 `index` auto-runs resolve. #2 search emits node id. #3 `lang:` / `kind:` alias table + drop colon prefix to stop FTS5 column-match explosion. #4 callers/callees emit explicit not-found / no-callers strings. #5 `_context` tokenises NL task before FTS. #6 `_resolve` lists skipped frameworks. #7 `_files` gains `lang` + `pattern` filters. |
-| **v0.2.5** | **UX polish wave** (R1–R3 from the v0.2.4 verification observations). R1 `_context` tokeniser weights identifier-like tokens over plain English words. R2 `_search` / `_context` print `more available` marker when results were truncated. R3 `_get_node` accepts 4-char id prefix; ambiguous prefixes list candidates. |
+| v0.2.5 | **UX polish wave** (R1–R3 from the v0.2.4 verification observations). R1 `_context` tokeniser weights identifier-like tokens over plain English words. R2 `_search` / `_context` print `more available` marker when results were truncated. R3 `_get_node` accepts 4-char id prefix; ambiguous prefixes list candidates. |
+| v0.3.0 | **R4 — Call edges for Rust / Python / Go.** `_callers` / `_callees` / `_impact` finally return real results on native-language repos (0 → 1957 Calls edges on this repo). + **Parity-audit corrections (B)**: Express / Django / Rails resolvers now regex-scan source; Vue / Svelte / Liquid extractors populate enrichment. |
+| v0.3.1 | **11-lang call extraction** (Java / C / C++ / C# / PHP / Ruby / Swift / Kotlin / Dart / Scala / Pascal) + **inheritance edges for 7 langs** (TS / Python / Rust / Java / C# / PHP / Swift) + **MCP `codegraph_explore`** tool. Closed PARITY_AUDIT's call-edges + inheritance gaps. |
+| v0.3.2 | **R5/R7/R8/M1/M2 + audit fixes.** `_status` shows per-kind edge counts; `sync` auto-re-runs resolvers; `--no-gitignore` flag; `serve` writes panic log to `.codegraph-rust/server.log`; new `codegraph-rust doctor` health-check subcommand. Plus: C# inheritance classification now defers to target NodeKind (audit-found bug); `_explore` rejects empty-string id/query and caps every section at 50. |
+| v0.3.3 | **Delphi DFM extractor + React/Vue route resolvers** (closes last two PARITY_AUDIT items) + cross-runtime golden-file diff workflow + Swift inheritance test + Dart/Pascal call assertions + DFM UTF-8 BOM strip (audit-found bug). |
+| **v0.3.4** | **R9-lite — confidence scoring on resolved edges.** `imports` / `calls` / `inheritance` edges now carry `{"confidence": "high/medium/low"}` metadata from `NameMatcher` score. `_explore` surfaces `⚠ low confidence` on weak matches. Sets the seam for future LSP-backed `confidence: exact`. Plus 3 doc-staleness audit fixes. |
 
 ## Distribution
 
@@ -72,7 +77,7 @@ peterctwang/codegraph-rust (private, source)
 | `codegraph-sync` | 8 | notify-based watcher with debounce |
 | `codegraph-resolve` | 37 | path aliases + name matcher + **13 framework resolvers** with real source-text scanning |
 | `codegraph-installer` | 26 | 4 targets: Claude / Cursor / Codex (TOML) / opencode (JSONC) |
-| `codegraph-mcp` | 10 | JSON-RPC stdio + **10 tools** (added `codegraph_languages`) |
+| `codegraph-mcp` | 10 | JSON-RPC stdio + **11 tools** (added `codegraph_languages`, then `codegraph_explore` in v0.3.1) |
 | `codegraph-cli` | 20 | clap with **13 subcommands** including **incremental sync**, **`codegraph diff`** wiring the golden-file harness, and **`serve --path <DIR>`** (regression-locked, fixes the v0.1.0 install bug) |
 | `codegraph-diff` | 6 | Golden-file harness (dump → canonical JSON → row-level DiffReport) |
 | `codegraph-bench` | n/a | 3 criterion suites |
@@ -155,11 +160,15 @@ codegraph install   write MCP config to 4 agents
 codegraph uninstall reverse install
 ```
 
-## MCP tools shipped (10)
+## MCP tools shipped (11)
 
 `codegraph_search` / `codegraph_get_node` / `codegraph_callers` / `codegraph_callees` /
 `codegraph_impact` / `codegraph_status` / `codegraph_files` / `codegraph_resolve` /
-`codegraph_languages` / `codegraph_context`
+`codegraph_languages` / `codegraph_context` / `codegraph_explore`
+
+The 11th tool (`codegraph_explore`) shipped in v0.3.1 — one-call
+neighbourhood lookup that bundles header + callers + callees +
+imports + extends + implements in a single markdown block.
 
 ## Field enrichment matrix (15 / 21 languages)
 
@@ -178,11 +187,13 @@ codegraph uninstall reverse install
 
 ## Honest open items
 
-> **2026-05-20 update — parity audit corrections.** A read-only diff
-> of `codegraph-rs` against the TS reference (`codegraph/src/`) found
-> two earlier claims in this document that didn't hold up. They're
-> now corrected here, and PARITY_AUDIT.md captures the full
-> ground-truth diff with file + line cites.
+> **2026-05-21 update — parity audit superseded.** The seven items
+> below (0a–0g) were all the gaps the v0.3.0 parity audit found.
+> Every one is closed by v0.3.4 except the LSP / type-inference
+> resolver, which remains deliberately out of scope (R9, >1 week of
+> structural work — the R9-lite confidence scoring landed in v0.3.4
+> as the architectural seam). See `AUDIT_v0_3_3.md` and
+> `AUDIT_v0_3_4_remaining.md` for the post-fix verification records.
 
 0a. **Framework resolvers — only 10/13 actually source-scan.**
     Earlier wording in this document implied "full TS parity" with

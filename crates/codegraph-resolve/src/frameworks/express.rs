@@ -80,6 +80,10 @@ impl FrameworkResolver for ExpressResolver {
 
     fn resolve(&self, db: &Database) -> Result<usize> {
         let nodes = list_all_nodes(db)?;
+        self.resolve_with_nodes(db, &nodes)
+    }
+
+    fn resolve_with_nodes(&self, db: &Database, nodes: &[Node]) -> Result<usize> {
         let mut written = 0usize;
         // Dedupe candidate files so we don't re-scan the same source
         // once per handler living in it — multiple handler nodes in

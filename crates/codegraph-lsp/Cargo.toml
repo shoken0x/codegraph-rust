@@ -1,0 +1,38 @@
+[package]
+name = "codegraph-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# v0.5.0 R9 — real LSP-backed reference resolution, gated behind the
+# `lsp` Cargo feature. The default build is identical to v0.4.0
+# (stub returning `NotYetImplemented`), so the workspace's 33 MB
+# release binary stays unchanged unless you opt in with
+# `cargo build --features lsp -p codegraph-cli`.
+#
+# Currently implements Rust only via rust-analyzer. Python / TS / Go /
+# etc. are deferred to v0.5.x — each language server has its own
+# lifecycle quirks (project-root detection, indexing completion
+# signal, references payload shape) that are easier to add one at a
+# time than to design generically up front.
+#
+# The client side is plain `tokio::process::Command` + manual LSP
+# JSON-RPC framing. `tower-lsp` is a server framework and adds
+# significant deps for things a client doesn't need.
+
+[features]
+default = []
+lsp = ["dep:tokio", "dep:lsp-types", "dep:serde_json", "dep:serde", "dep:which"]
+
+[dependencies]
+codegraph-core = { path = "../codegraph-core" }
+codegraph-db = { path = "../codegraph-db" }
+thiserror = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread", "process", "io-util", "macros", "time", "sync"], optional = true }
+lsp-types = { version = "0.95", optional = true }
+serde_json = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+which = { version = "6", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

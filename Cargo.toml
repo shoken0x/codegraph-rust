@@ -14,10 +14,12 @@ members = [
     "crates/codegraph-resolve",
     "crates/codegraph-bench",
     "crates/codegraph-diff",
+    "crates/codegraph-lsp",
+    "crates/codegraph-e2e",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.5.2"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/peterctwang/codegraph-rust"

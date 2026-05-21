@@ -1,0 +1,6 @@
+# Synthetic fixture — never actually built. Exists so the indexer sees
+# a realistic Rust package layout (root marker for framework detection).
+[package]
+name = "rust_app_fixture"
+version = "0.0.0"
+edition = "2021"

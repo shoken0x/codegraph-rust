@@ -1,6 +1,6 @@
 //! PHP extractor.
 
-use crate::{node_id, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, InheritanceRef, Result};
 use codegraph_core::{Node, NodeKind, Visibility};
 use tree_sitter::{Node as TsNode, Parser};
 
@@ -15,21 +15,71 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
             path: input.path.to_string(),
         })?;
     let mut nodes = Vec::new();
+    let mut call_sites = Vec::new();
+    let mut inheritance_refs = Vec::new();
     let bytes = input.source.as_bytes();
-    walk(tree.root_node(), bytes, input, None, &mut nodes);
+    walk(
+        tree.root_node(),
+        bytes,
+        input,
+        None,
+        None,
+        &mut nodes,
+        &mut call_sites,
+        &mut inheritance_refs,
+    );
     Ok(ExtractResult {
         nodes,
-        ..Default::default()
+        call_sites,
+        inheritance_refs,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     node: TsNode,
     src: &[u8],
     input: &ExtractInput<'_>,
     parent: Option<&str>,
+    enclosing_id: Option<&str>,
     out: &mut Vec<Node>,
+    calls: &mut Vec<CallSite>,
+    inh: &mut Vec<InheritanceRef>,
 ) {
+    if let Some(enc) = enclosing_id {
+        match node.kind() {
+            "function_call_expression" => {
+                if let Some(fn_node) = node.child_by_field_name("function") {
+                    if let Some(name) = php_callee_name(fn_node, src) {
+                        let start = node.start_position();
+                        calls.push(CallSite {
+                            enclosing_id: enc.to_string(),
+                            name,
+                            file_path: input.path.to_string(),
+                            start_line: (start.row as u32) + 1,
+                            start_column: start.column as u32,
+                        });
+                    }
+                }
+            }
+            "member_call_expression" | "scoped_call_expression" => {
+                if let Some(name_node) = node.child_by_field_name("name") {
+                    if let Ok(s) = std::str::from_utf8(&src[name_node.byte_range()]) {
+                        let start = node.start_position();
+                        calls.push(CallSite {
+                            enclosing_id: enc.to_string(),
+                            name: s.to_string(),
+                            file_path: input.path.to_string(),
+                            start_line: (start.row as u32) + 1,
+                            start_column: start.column as u32,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     let kind = match node.kind() {
         "function_definition" => Some(NodeKind::Function),
         "class_declaration" => Some(NodeKind::Class),
@@ -39,6 +89,7 @@ fn walk(
         _ => None,
     };
 
+    let mut next_enclosing: Option<String> = enclosing_id.map(|s| s.to_string());
     let this_short = if let Some(k) = kind {
         if let Some(name) = name_of(node, src) {
             let short = match parent {
@@ -50,7 +101,7 @@ fn walk(
             let start = node.start_position();
             let end = node.end_position();
             let mut n = Node::new(
-                id,
+                id.clone(),
                 k,
                 name.to_string(),
                 qname,
@@ -75,6 +126,12 @@ fn walk(
             n.decorators = php_decorators(node, src);
             n.visibility = php_visibility(node, src);
             out.push(n);
+            if matches!(k, NodeKind::Function | NodeKind::Method) {
+                next_enclosing = Some(id.clone());
+            }
+            if matches!(k, NodeKind::Class | NodeKind::Interface | NodeKind::Trait) {
+                emit_php_inheritance(node, src, input, &id, inh);
+            }
             Some(short)
         } else {
             None
@@ -85,7 +142,101 @@ fn walk(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, src, input, this_short.as_deref(), out);
+        walk(
+            child,
+            src,
+            input,
+            this_short.as_deref(),
+            next_enclosing.as_deref(),
+            out,
+            calls,
+            inh,
+        );
+    }
+}
+
+fn emit_php_inheritance(
+    node: TsNode,
+    src: &[u8],
+    input: &ExtractInput<'_>,
+    child_id: &str,
+    inh: &mut Vec<InheritanceRef>,
+) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        match child.kind() {
+            "base_clause" => {
+                let mut c2 = child.walk();
+                for g in child.children(&mut c2) {
+                    if g.kind() == "name" || g.kind() == "qualified_name" {
+                        if let Some(name) = php_simple_name(g, src) {
+                            let p = g.start_position();
+                            inh.push(InheritanceRef {
+                                from_node_id: child_id.to_string(),
+                                name,
+                                kind: "extends",
+                                file_path: input.path.to_string(),
+                                start_line: (p.row as u32) + 1,
+                                start_column: p.column as u32,
+                            });
+                        }
+                    }
+                }
+            }
+            "class_interface_clause" => {
+                let mut c2 = child.walk();
+                for g in child.children(&mut c2) {
+                    if g.kind() == "name" || g.kind() == "qualified_name" {
+                        if let Some(name) = php_simple_name(g, src) {
+                            let p = g.start_position();
+                            inh.push(InheritanceRef {
+                                from_node_id: child_id.to_string(),
+                                name,
+                                kind: "implements",
+                                file_path: input.path.to_string(),
+                                start_line: (p.row as u32) + 1,
+                                start_column: p.column as u32,
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn php_simple_name(node: TsNode, src: &[u8]) -> Option<String> {
+    match node.kind() {
+        "name" => std::str::from_utf8(&src[node.byte_range()])
+            .ok()
+            .map(|s| s.to_string()),
+        "qualified_name" => {
+            // Last `name` descendant is the final segment.
+            let mut last: Option<String> = None;
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if child.kind() == "name" {
+                    if let Ok(s) = std::str::from_utf8(&src[child.byte_range()]) {
+                        last = Some(s.to_string());
+                    }
+                }
+            }
+            last
+        }
+        _ => None,
+    }
+}
+
+fn php_callee_name(node: TsNode, src: &[u8]) -> Option<String> {
+    match node.kind() {
+        "name" => std::str::from_utf8(&src[node.byte_range()])
+            .ok()
+            .map(|s| s.to_string()),
+        "qualified_name" => php_simple_name(node, src),
+        _ => std::str::from_utf8(&src[node.byte_range()])
+            .ok()
+            .map(|s| s.trim_start_matches('\\').to_string()),
     }
 }
 

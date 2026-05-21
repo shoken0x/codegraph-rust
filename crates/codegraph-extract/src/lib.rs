@@ -50,13 +50,42 @@ pub struct CallSite {
     pub start_column: u32,
 }
 
+/// An inheritance reference (extends / implements) discovered by an extractor.
+///
+/// Persisted in `unresolved_refs` with `reference_kind = "extends"` or
+/// `"implements"`; `codegraph-resolve::resolve_inheritance` later binds them
+/// to Class/Interface/Trait/Protocol/Struct target nodes and writes
+/// `Extends` / `Implements` edges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InheritanceRef {
+    /// Id of the child class node (the source of the eventual edge).
+    pub from_node_id: String,
+    /// Parent / interface name (the callee-style identifier we will resolve).
+    pub name: String,
+    /// `"extends"` or `"implements"`.
+    pub kind: &'static str,
+    pub file_path: String,
+    pub start_line: u32,
+    pub start_column: u32,
+}
+
 #[derive(Debug, Default)]
 pub struct ExtractResult {
     pub nodes: Vec<Node>,
     pub call_sites: Vec<CallSite>,
+    pub inheritance_refs: Vec<InheritanceRef>,
 }
 
 pub fn extract_source(input: ExtractInput<'_>) -> Result<ExtractResult> {
+    // DFM/FMX files are Delphi form definitions — same Pascal language
+    // classification, but a non-tree-sitter line-based format. Dispatch
+    // by file extension before the tree-sitter routing below.
+    if input.language == Language::Pascal {
+        let lower_path = input.path.to_ascii_lowercase();
+        if lower_path.ends_with(".dfm") || lower_path.ends_with(".fmx") {
+            return languages::dfm::extract(&input);
+        }
+    }
     match input.language {
         Language::Typescript | Language::Tsx => languages::typescript::extract(&input),
         Language::Javascript | Language::Jsx => languages::typescript::extract(&input),

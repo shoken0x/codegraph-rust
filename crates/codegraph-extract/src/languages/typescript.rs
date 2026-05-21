@@ -1,7 +1,7 @@
 //! TypeScript / JavaScript extractor. Walks the tree-sitter AST and emits
 //! function / method / class / interface nodes.
 
-use crate::{node_id, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, ExtractError, ExtractInput, ExtractResult, InheritanceRef, Result};
 use codegraph_core::{Language, Node, NodeKind, Visibility};
 use tree_sitter::{Node as TsNode, Parser, Tree};
 
@@ -29,7 +29,8 @@ pub fn extract_fragment_into(
         })?;
     let bytes = fragment.as_bytes();
     let mut local = Vec::new();
-    walk(tree.root_node(), bytes, host, None, &mut local);
+    let mut _inh = Vec::new();
+    walk(tree.root_node(), bytes, host, None, &mut local, &mut _inh);
     for mut n in local {
         n.start_line = n.start_line.saturating_add(line_offset);
         n.end_line = n.end_line.saturating_add(line_offset);
@@ -57,10 +58,19 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
         })?;
 
     let mut nodes = Vec::new();
+    let mut inheritance_refs = Vec::new();
     let bytes = input.source.as_bytes();
-    walk(tree.root_node(), bytes, input, None, &mut nodes);
+    walk(
+        tree.root_node(),
+        bytes,
+        input,
+        None,
+        &mut nodes,
+        &mut inheritance_refs,
+    );
     Ok(ExtractResult {
         nodes,
+        inheritance_refs,
         ..Default::default()
     })
 }
@@ -71,10 +81,11 @@ fn walk(
     input: &ExtractInput<'_>,
     parent_qname: Option<&str>,
     out: &mut Vec<Node>,
+    inh: &mut Vec<InheritanceRef>,
 ) {
     // Allocate a fresh per-file counter at the root call.
     let mut counter: u32 = out.iter().filter(|n| n.kind == NodeKind::Import).count() as u32;
-    walk_inner(node, src, input, parent_qname, &mut counter, out);
+    walk_inner(node, src, input, parent_qname, &mut counter, out, inh);
 }
 
 fn walk_inner(
@@ -84,6 +95,7 @@ fn walk_inner(
     parent_qname: Option<&str>,
     import_counter: &mut u32,
     out: &mut Vec<Node>,
+    inh: &mut Vec<InheritanceRef>,
 ) {
     if node.kind() == "import_statement" {
         emit_ts_import(node, src, input, import_counter, out);
@@ -106,7 +118,11 @@ fn walk_inner(
                 None => format!("{}::{}", input.path, name),
             };
             let n = build_node(input, name, &qname, k, is_async, node, src);
+            let child_id = n.id.clone();
             out.push(n);
+            if matches!(k, NodeKind::Class | NodeKind::Interface) {
+                emit_ts_inheritance(node, src, input, &child_id, inh);
+            }
             // Pass *short* qname (without file prefix) as parent context for nested decls.
             let short = match parent_qname {
                 Some(parent) => format!("{}.{}", parent, name),
@@ -129,8 +145,119 @@ fn walk_inner(
             this_qname.as_deref(),
             import_counter,
             out,
+            inh,
         );
     }
+}
+
+/// Emit Extends / Implements references for a TS class_declaration /
+/// interface_declaration. Classes can have one `extends_clause` and one
+/// `implements_clause`; interfaces only have an `extends_clause` (which may
+/// list multiple parents).
+fn emit_ts_inheritance(
+    node: TsNode,
+    src: &[u8],
+    input: &ExtractInput<'_>,
+    child_id: &str,
+    inh: &mut Vec<InheritanceRef>,
+) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        match child.kind() {
+            "class_heritage" => {
+                let mut c2 = child.walk();
+                for h in child.children(&mut c2) {
+                    match h.kind() {
+                        "extends_clause" => {
+                            for name in ts_heritage_names(h, src) {
+                                let p = h.start_position();
+                                inh.push(InheritanceRef {
+                                    from_node_id: child_id.to_string(),
+                                    name,
+                                    kind: "extends",
+                                    file_path: input.path.to_string(),
+                                    start_line: (p.row as u32) + 1,
+                                    start_column: p.column as u32,
+                                });
+                            }
+                        }
+                        "implements_clause" => {
+                            for name in ts_heritage_names(h, src) {
+                                let p = h.start_position();
+                                inh.push(InheritanceRef {
+                                    from_node_id: child_id.to_string(),
+                                    name,
+                                    kind: "implements",
+                                    file_path: input.path.to_string(),
+                                    start_line: (p.row as u32) + 1,
+                                    start_column: p.column as u32,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // interface_declaration uses `extends_type_clause` for parent interfaces.
+            "extends_type_clause" | "extends_clause" => {
+                for name in ts_heritage_names(child, src) {
+                    let p = child.start_position();
+                    inh.push(InheritanceRef {
+                        from_node_id: child_id.to_string(),
+                        name,
+                        kind: "extends",
+                        file_path: input.path.to_string(),
+                        start_line: (p.row as u32) + 1,
+                        start_column: p.column as u32,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Collect identifier names from a TS heritage clause, ignoring punctuation
+/// and type arguments. We take the leading identifier of each parent.
+fn ts_heritage_names(clause: TsNode, src: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cursor = clause.walk();
+    for child in clause.children(&mut cursor) {
+        match child.kind() {
+            "identifier" | "type_identifier" => {
+                if let Ok(s) = std::str::from_utf8(&src[child.byte_range()]) {
+                    out.push(s.to_string());
+                }
+            }
+            "member_expression" => {
+                // e.g. `extends pkg.Base` — use the rightmost identifier.
+                if let Some(prop) = child.child_by_field_name("property") {
+                    if let Ok(s) = std::str::from_utf8(&src[prop.byte_range()]) {
+                        out.push(s.to_string());
+                    }
+                }
+            }
+            "generic_type" => {
+                if let Some(name) = child.child_by_field_name("name") {
+                    if let Ok(s) = std::str::from_utf8(&src[name.byte_range()]) {
+                        out.push(s.to_string());
+                    }
+                } else {
+                    let mut c2 = child.walk();
+                    for g in child.children(&mut c2) {
+                        if g.kind() == "type_identifier" {
+                            if let Ok(s) = std::str::from_utf8(&src[g.byte_range()]) {
+                                out.push(s.to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn emit_ts_import(

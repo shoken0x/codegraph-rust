@@ -1,6 +1,6 @@
 //! C extractor.
 
-use crate::{node_id, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, Result};
 use codegraph_core::{Node, NodeKind, Visibility};
 use tree_sitter::{Node as TsNode, Parser};
 
@@ -15,19 +15,55 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
             path: input.path.to_string(),
         })?;
     let mut nodes = Vec::new();
+    let mut call_sites = Vec::new();
     let bytes = input.source.as_bytes();
-    walk(tree.root_node(), bytes, input, &mut nodes);
+    walk(
+        tree.root_node(),
+        bytes,
+        input,
+        None,
+        &mut nodes,
+        &mut call_sites,
+    );
     Ok(ExtractResult {
         nodes,
+        call_sites,
         ..Default::default()
     })
 }
 
-fn walk(node: TsNode, src: &[u8], input: &ExtractInput<'_>, out: &mut Vec<Node>) {
+fn walk(
+    node: TsNode,
+    src: &[u8],
+    input: &ExtractInput<'_>,
+    enclosing_id: Option<&str>,
+    out: &mut Vec<Node>,
+    calls: &mut Vec<CallSite>,
+) {
+    // Capture call_expression callees inside a function body.
+    if let Some(enc) = enclosing_id {
+        if node.kind() == "call_expression" {
+            if let Some(fn_node) = node.child_by_field_name("function") {
+                if let Some(name) = c_callee_name(fn_node, src) {
+                    let start = node.start_position();
+                    calls.push(CallSite {
+                        enclosing_id: enc.to_string(),
+                        name,
+                        file_path: input.path.to_string(),
+                        start_line: (start.row as u32) + 1,
+                        start_column: start.column as u32,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut next_enclosing: Option<String> = enclosing_id.map(|s| s.to_string());
     match node.kind() {
         "function_definition" => {
             if let Some(name) = function_name(node, src) {
-                push(input, name, NodeKind::Function, node, src, out);
+                let id = push(input, name, NodeKind::Function, node, src, out);
+                next_enclosing = Some(id);
             }
         }
         "struct_specifier" => {
@@ -44,7 +80,20 @@ fn walk(node: TsNode, src: &[u8], input: &ExtractInput<'_>, out: &mut Vec<Node>)
     }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, src, input, out);
+        walk(child, src, input, next_enclosing.as_deref(), out, calls);
+    }
+}
+
+fn c_callee_name(node: TsNode, src: &[u8]) -> Option<String> {
+    match node.kind() {
+        "identifier" | "field_identifier" => std::str::from_utf8(&src[node.byte_range()])
+            .ok()
+            .map(String::from),
+        "field_expression" => node
+            .child_by_field_name("field")
+            .and_then(|n| std::str::from_utf8(&src[n.byte_range()]).ok())
+            .map(String::from),
+        _ => None,
     }
 }
 
@@ -55,13 +104,13 @@ fn push(
     ts: TsNode,
     src: &[u8],
     out: &mut Vec<Node>,
-) {
+) -> String {
     let qname = format!("{}::{}", input.path, name);
     let id = node_id(input.path, &qname);
     let start = ts.start_position();
     let end = ts.end_position();
     let mut n = Node::new(
-        id,
+        id.clone(),
         kind,
         name.to_string(),
         qname,
@@ -79,6 +128,7 @@ fn push(
         n.visibility = Some(c_visibility(ts, src));
     }
     out.push(n);
+    id
 }
 
 fn safe_slice(src: &[u8], range: std::ops::Range<usize>) -> &str {

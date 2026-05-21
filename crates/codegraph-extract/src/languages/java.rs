@@ -1,6 +1,6 @@
 //! Java extractor.
 
-use crate::{node_id, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, InheritanceRef, Result};
 use codegraph_core::{Node, NodeKind, Visibility};
 use tree_sitter::{Node as TsNode, Parser};
 
@@ -15,21 +15,55 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
             path: input.path.to_string(),
         })?;
     let mut nodes = Vec::new();
+    let mut call_sites = Vec::new();
+    let mut inheritance_refs = Vec::new();
     let bytes = input.source.as_bytes();
-    walk(tree.root_node(), bytes, input, None, &mut nodes);
+    walk(
+        tree.root_node(),
+        bytes,
+        input,
+        None,
+        None,
+        &mut nodes,
+        &mut call_sites,
+        &mut inheritance_refs,
+    );
     Ok(ExtractResult {
         nodes,
-        ..Default::default()
+        call_sites,
+        inheritance_refs,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     node: TsNode,
     src: &[u8],
     input: &ExtractInput<'_>,
     parent: Option<&str>,
+    enclosing_id: Option<&str>,
     out: &mut Vec<Node>,
+    calls: &mut Vec<CallSite>,
+    inh: &mut Vec<InheritanceRef>,
 ) {
+    // Capture method_invocation call sites inside a method body.
+    if let Some(enc) = enclosing_id {
+        if node.kind() == "method_invocation" {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                if let Ok(s) = std::str::from_utf8(&src[name_node.byte_range()]) {
+                    let start = node.start_position();
+                    calls.push(CallSite {
+                        enclosing_id: enc.to_string(),
+                        name: s.to_string(),
+                        file_path: input.path.to_string(),
+                        start_line: (start.row as u32) + 1,
+                        start_column: start.column as u32,
+                    });
+                }
+            }
+        }
+    }
+
     let kind = match node.kind() {
         "class_declaration" => Some(NodeKind::Class),
         "interface_declaration" => Some(NodeKind::Interface),
@@ -38,6 +72,7 @@ fn walk(
         _ => None,
     };
 
+    let mut next_enclosing: Option<String> = enclosing_id.map(|s| s.to_string());
     let this_short = if let Some(k) = kind {
         if let Some(name) = name_of(node, src) {
             let short = match parent {
@@ -49,7 +84,7 @@ fn walk(
             let start = node.start_position();
             let end = node.end_position();
             let mut n = Node::new(
-                id,
+                id.clone(),
                 k,
                 name.to_string(),
                 qname,
@@ -73,6 +108,12 @@ fn walk(
             n.visibility = java_visibility(node, src);
             n.type_parameters = java_type_parameters(node, src);
             out.push(n);
+            if k == NodeKind::Method {
+                next_enclosing = Some(id.clone());
+            }
+            if matches!(k, NodeKind::Class | NodeKind::Interface) {
+                emit_java_inheritance(node, src, input, &id, inh);
+            }
             Some(short)
         } else {
             None
@@ -83,7 +124,109 @@ fn walk(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, src, input, this_short.as_deref(), out);
+        walk(
+            child,
+            src,
+            input,
+            this_short.as_deref(),
+            next_enclosing.as_deref(),
+            out,
+            calls,
+            inh,
+        );
+    }
+}
+
+fn emit_java_inheritance(
+    node: TsNode,
+    src: &[u8],
+    input: &ExtractInput<'_>,
+    child_id: &str,
+    inh: &mut Vec<InheritanceRef>,
+) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        match child.kind() {
+            "superclass" => {
+                // `superclass` has a `type_identifier` child (or generic_type).
+                if let Some(name) = java_type_name(child, src) {
+                    let p = child.start_position();
+                    inh.push(InheritanceRef {
+                        from_node_id: child_id.to_string(),
+                        name,
+                        kind: "extends",
+                        file_path: input.path.to_string(),
+                        start_line: (p.row as u32) + 1,
+                        start_column: p.column as u32,
+                    });
+                }
+            }
+            "super_interfaces" | "extends_interfaces" => {
+                let kind_str = if child.kind() == "extends_interfaces" {
+                    "extends"
+                } else {
+                    "implements"
+                };
+                // child has an `interface_type_list` containing type_identifier nodes.
+                let mut c2 = child.walk();
+                for g in child.children(&mut c2) {
+                    if g.kind() == "type_list" || g.kind() == "interface_type_list" {
+                        let mut c3 = g.walk();
+                        for t in g.children(&mut c3) {
+                            if let Some(name) = java_type_name(t, src) {
+                                let p = t.start_position();
+                                inh.push(InheritanceRef {
+                                    from_node_id: child_id.to_string(),
+                                    name,
+                                    kind: kind_str,
+                                    file_path: input.path.to_string(),
+                                    start_line: (p.row as u32) + 1,
+                                    start_column: p.column as u32,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn java_type_name(node: TsNode, src: &[u8]) -> Option<String> {
+    match node.kind() {
+        "type_identifier" => std::str::from_utf8(&src[node.byte_range()])
+            .ok()
+            .map(|s| s.to_string()),
+        "generic_type" | "scoped_type_identifier" => {
+            // First type_identifier child / `name` field.
+            if let Some(n) = node.child_by_field_name("name") {
+                return std::str::from_utf8(&src[n.byte_range()])
+                    .ok()
+                    .map(String::from);
+            }
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if child.kind() == "type_identifier" {
+                    return std::str::from_utf8(&src[child.byte_range()])
+                        .ok()
+                        .map(String::from);
+                }
+            }
+            None
+        }
+        _ => {
+            // Defensive: scan for first type_identifier descendant.
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if child.kind() == "type_identifier" {
+                    return std::str::from_utf8(&src[child.byte_range()])
+                        .ok()
+                        .map(String::from);
+                }
+            }
+            None
+        }
     }
 }
 

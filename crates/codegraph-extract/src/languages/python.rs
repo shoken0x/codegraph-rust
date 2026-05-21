@@ -1,6 +1,6 @@
 //! Python extractor.
 
-use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, InheritanceRef, Result};
 use codegraph_core::{Node, NodeKind, Visibility};
 use tree_sitter::{Node as TsNode, Parser};
 
@@ -16,6 +16,7 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
         })?;
     let mut nodes = Vec::new();
     let mut call_sites = Vec::new();
+    let mut inheritance_refs = Vec::new();
     let bytes = input.source.as_bytes();
     let mut import_counter: u32 = 0;
     walk(
@@ -27,8 +28,13 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
         &mut import_counter,
         &mut nodes,
         &mut call_sites,
+        &mut inheritance_refs,
     );
-    Ok(ExtractResult { nodes, call_sites })
+    Ok(ExtractResult {
+        nodes,
+        call_sites,
+        inheritance_refs,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -41,6 +47,7 @@ fn walk(
     import_counter: &mut u32,
     out: &mut Vec<Node>,
     calls: &mut Vec<CallSite>,
+    inh: &mut Vec<InheritanceRef>,
 ) {
     match node.kind() {
         "import_statement" => {
@@ -115,7 +122,42 @@ fn walk(
             n.visibility = py_visibility(name);
             out.push(n);
             if matches!(k, NodeKind::Function | NodeKind::Method) {
-                this_enclosing = Some(id);
+                this_enclosing = Some(id.clone());
+            }
+            if k == NodeKind::Class {
+                if let Some(supers) = node.child_by_field_name("superclasses") {
+                    let mut c = supers.walk();
+                    for arg in supers.children(&mut c) {
+                        if arg.kind() == "identifier" {
+                            if let Ok(s) = std::str::from_utf8(&src[arg.byte_range()]) {
+                                let p = node.start_position();
+                                inh.push(InheritanceRef {
+                                    from_node_id: id.clone(),
+                                    name: s.to_string(),
+                                    kind: "extends",
+                                    file_path: input.path.to_string(),
+                                    start_line: (p.row as u32) + 1,
+                                    start_column: p.column as u32,
+                                });
+                            }
+                        } else if arg.kind() == "attribute" {
+                            // e.g. `extends pkg.Base` — final attribute is the name we resolve.
+                            if let Some(attr) = arg.child_by_field_name("attribute") {
+                                if let Ok(s) = std::str::from_utf8(&src[attr.byte_range()]) {
+                                    let p = node.start_position();
+                                    inh.push(InheritanceRef {
+                                        from_node_id: id.clone(),
+                                        name: s.to_string(),
+                                        kind: "extends",
+                                        file_path: input.path.to_string(),
+                                        start_line: (p.row as u32) + 1,
+                                        start_column: p.column as u32,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
             }
             Some(short)
         } else {
@@ -136,6 +178,7 @@ fn walk(
             import_counter,
             out,
             calls,
+            inh,
         );
     }
 }

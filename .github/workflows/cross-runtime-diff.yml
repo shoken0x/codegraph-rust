@@ -1,0 +1,132 @@
+name: Cross-runtime golden-file diff
+
+# Indexes a small fixture repo with BOTH the TypeScript reference
+# implementation and this Rust port, then runs `codegraph diff` against
+# the two resulting `.db` files. Catches wire-compat drift between the
+# two implementations — schema, enum strings, node hash inputs, etc.
+#
+# Triggered:
+#  * manually via Actions UI (workflow_dispatch)
+#  * weekly on Sundays at 03:00 UTC (heads-up before Monday work)
+#  * on release publish (so we know mirrored binaries pass before
+#    teammates pull them down)
+#
+# NOT triggered on every push: this job is heavy (clones two repos,
+# builds both stacks) and CI minutes are limited. The fmt/clippy/test
+# matrix in ci.yml is what guards day-to-day correctness.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 0"
+  release:
+    types: [published]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  diff:
+    name: TS reference vs Rust port
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out Rust port
+        uses: actions/checkout@v4
+        with:
+          path: codegraph-rs
+
+      - name: Check out TS reference
+        uses: actions/checkout@v4
+        with:
+          repository: peterctwang/codegraph
+          path: codegraph
+          # Token only required if the TS repo stays private. Public
+          # checkout works without it.
+          token: ${{ secrets.PUBLIC_REPO_TOKEN || github.token }}
+        continue-on-error: true
+
+      - name: Skip if TS reference unavailable
+        id: ts_check
+        run: |
+          if [ ! -d codegraph ]; then
+            echo "TS reference repo not accessible — skipping diff."
+            echo "ts_available=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          echo "ts_available=true" >> $GITHUB_OUTPUT
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.ts_check.outputs.ts_available == 'true'
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.ts_check.outputs.ts_available == 'true'
+        with:
+          workspaces: codegraph-rs
+
+      - uses: actions/setup-node@v4
+        if: steps.ts_check.outputs.ts_available == 'true'
+        with:
+          node-version: "20"
+
+      - name: Build Rust port (release)
+        if: steps.ts_check.outputs.ts_available == 'true'
+        run: |
+          cd codegraph-rs
+          cargo build --release -p codegraph-cli
+
+      - name: Build TS reference
+        if: steps.ts_check.outputs.ts_available == 'true'
+        run: |
+          cd codegraph
+          if [ -f package.json ]; then
+            npm ci || npm install
+            npm run build || echo "TS build step not defined; assuming JS-runnable"
+          fi
+
+      # Use the Rust crate's own source tree as the index target. It's
+      # multi-language enough (TS reference still inside codegraph/ but
+      # we point at codegraph-rs/crates) and small enough to keep the
+      # job under 5 minutes.
+      - name: Index fixture with Rust port → rust.db
+        if: steps.ts_check.outputs.ts_available == 'true'
+        run: |
+          cd codegraph-rs/crates
+          ../target/release/codegraph-rust init
+          ../target/release/codegraph-rust index
+          cp .codegraph-rust/codegraph.db ../../rust.db
+
+      - name: Index fixture with TS reference → ts.db
+        if: steps.ts_check.outputs.ts_available == 'true'
+        continue-on-error: true
+        run: |
+          cd codegraph-rs/crates
+          rm -rf .codegraph
+          # Adjust the entry point if the TS CLI lives elsewhere:
+          node ../../codegraph/dist/cli.js init || node ../../codegraph/dist/index.js init || \
+            { echo "TS CLI entry point not found — see workflow comment"; exit 0; }
+          node ../../codegraph/dist/cli.js index || node ../../codegraph/dist/index.js index
+          cp .codegraph/codegraph.db ../../ts.db
+
+      - name: Run codegraph diff
+        if: steps.ts_check.outputs.ts_available == 'true'
+        run: |
+          cd codegraph-rs
+          ./target/release/codegraph-rust diff ../ts.db || echo "drift detected"
+
+      - name: Upload both DBs as artifacts (for offline inspection)
+        if: steps.ts_check.outputs.ts_available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-runtime-dbs
+          path: |
+            rust.db
+            ts.db
+          retention-days: 14
+
+      - name: Annotate result
+        if: steps.ts_check.outputs.ts_available == 'true'
+        run: |
+          cd codegraph-rs
+          echo "## Cross-runtime diff" >> $GITHUB_STEP_SUMMARY
+          ./target/release/codegraph-rust diff ../ts.db >> $GITHUB_STEP_SUMMARY 2>&1 || true

@@ -27,7 +27,11 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
         &mut nodes,
         &mut call_sites,
     );
-    Ok(ExtractResult { nodes, call_sites })
+    Ok(ExtractResult {
+        nodes,
+        call_sites,
+        ..Default::default()
+    })
 }
 
 fn walk(

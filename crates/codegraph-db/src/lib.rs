@@ -23,12 +23,32 @@ pub struct Database {
     conn: Connection,
 }
 
+/// One row returned by [`Database::find_low_confidence_calls`]:
+/// `(source_id, target_id, source_file_path, line, col)`. Used by the
+/// v0.5.2 LSP-upgrade pass — extracted as an alias to keep the
+/// function signature legible (clippy `type_complexity`).
+pub type LowConfidenceCallRow = (String, String, String, u32, u32);
+
 /// One pending call-site row from `unresolved_refs` (reference_kind = 'call').
 #[derive(Debug, Clone)]
 pub struct CallSiteRow {
     pub id: i64,
     pub from_node_id: String,
     pub name: String,
+    pub line: u32,
+    pub col: u32,
+    pub file_path: String,
+    pub language: String,
+}
+
+/// One pending inheritance row from `unresolved_refs` (reference_kind =
+/// 'extends' or 'implements').
+#[derive(Debug, Clone)]
+pub struct InheritanceRefRow {
+    pub id: i64,
+    pub from_node_id: String,
+    pub name: String,
+    pub reference_kind: String, // "extends" or "implements"
     pub line: u32,
     pub col: u32,
     pub file_path: String,
@@ -43,6 +63,36 @@ impl Database {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         conn.execute_batch(SCHEMA_SQL)?;
         Ok(Self { conn })
+    }
+
+    /// Run `closure` inside a single SQLite transaction. Wraps the
+    /// closure in `BEGIN IMMEDIATE` / `COMMIT` (or `ROLLBACK` on error).
+    /// Used by `cmd_index` to batch the 50k+ INSERTs of a fresh index
+    /// into one fsync — gives a 5–20× speedup on hot SSDs, much more on
+    /// spinning rust. v0.3.5 audit finding H.
+    ///
+    /// The closure receives `&self`, NOT a `&Transaction`, so callers
+    /// can use the existing upsert/get/etc methods unchanged. The
+    /// transaction is implicit at the SQLite connection level — every
+    /// statement run by these methods participates in it. Nested
+    /// calls would deadlock (`BEGIN IMMEDIATE` reserves the writer);
+    /// don't.
+    pub fn transaction<R>(&self, f: impl FnOnce(&Self) -> Result<R>) -> Result<R> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        match f(self) {
+            Ok(v) => {
+                self.conn.execute_batch("COMMIT")?;
+                Ok(v)
+            }
+            Err(e) => {
+                // Best-effort rollback — if the rollback itself fails
+                // (e.g. busy/locked) the connection's autocommit state
+                // is whatever sqlite leaves it in. Propagating the
+                // original error is more useful than the rollback one.
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
     }
 
     /// Names of every table and virtual table in this DB. Used by smoke tests.
@@ -159,6 +209,24 @@ impl Database {
             .query_row("SELECT COUNT(*) FROM edges", [], |r| r.get(0))?)
     }
 
+    /// Break edge count out per `kind` (snake_case string stored in the
+    /// `edges.kind` column). Returns an alphabetically-sorted list of
+    /// `(kind, count)` pairs; kinds that have zero edges aren't listed.
+    /// Used by `codegraph_status` to surface what kinds of edges are
+    /// populated — `_callers` returning empty was historically confusing
+    /// because `_status` only reported the total.
+    pub fn edge_count_by_kind(&self) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT kind, COUNT(*) FROM edges GROUP BY kind ORDER BY kind")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     /// Distinct file paths that have at least one node, alphabetically sorted.
     pub fn distinct_file_paths(&self) -> Result<Vec<String>> {
         let mut stmt = self
@@ -254,6 +322,45 @@ impl Database {
             params![e.source, e.target, kind, metadata, e.line, e.column, provenance],
         )?;
         Ok(())
+    }
+
+    /// Find every `Calls` edge whose source node has the given
+    /// `language` and whose `metadata.confidence` is NOT `"high"` —
+    /// i.e. anything the heuristic NameMatcher wasn't completely sure
+    /// about (shared-prefix matches and name-anywhere matches both
+    /// qualify). Used by the v0.5.2 LSP-upgrade pass. Skipping only
+    /// `high` (= same-directory match) is the right tradeoff:
+    /// same-dir is overwhelmingly correct, anything else is worth a
+    /// second look.
+    pub fn find_low_confidence_calls(
+        &self,
+        language: &str,
+    ) -> Result<Vec<LowConfidenceCallRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.source, e.target, n.file_path, e.line, e.col
+             FROM edges e
+             JOIN nodes n ON n.id = e.source
+             WHERE e.kind = 'calls'
+               AND n.language = ?1
+               AND e.metadata IS NOT NULL
+               AND json_extract(e.metadata, '$.confidence') IS NOT NULL
+               AND json_extract(e.metadata, '$.confidence') != 'high'
+               AND json_extract(e.metadata, '$.confidence') != 'exact'",
+        )?;
+        let rows = stmt.query_map(params![language], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<u32>>(3)?.unwrap_or(0),
+                r.get::<_, Option<u32>>(4)?.unwrap_or(0),
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
     }
 
     /// Edges originating from `source_id`. Returned in insertion order.
@@ -358,6 +465,78 @@ impl Database {
         )?)
     }
 
+    /// Persist a discovered inheritance reference as an `unresolved_refs` row.
+    /// `reference_kind` must be either `"extends"` or `"implements"`. Used by
+    /// `codegraph-extract` to record parent-class / interface names that
+    /// `codegraph-resolve::resolve_inheritance` will later bind to concrete
+    /// target nodes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_inheritance_ref(
+        &self,
+        from_node_id: &str,
+        name: &str,
+        reference_kind: &str,
+        file_path: &str,
+        language: &str,
+        line: u32,
+        col: u32,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO unresolved_refs
+                (from_node_id, reference_name, reference_kind, line, col, candidates, file_path, language)
+             VALUES (?, ?, ?, ?, ?, NULL, ?, ?)",
+            params![from_node_id, name, reference_kind, line, col, file_path, language],
+        )?;
+        Ok(())
+    }
+
+    /// All pending inheritance refs (reference_kind = 'extends' or 'implements').
+    /// Used by the `resolve_inheritance` pass.
+    pub fn list_inheritance_refs(&self) -> Result<Vec<InheritanceRefRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, from_node_id, reference_name, reference_kind, line, col, file_path, language
+             FROM unresolved_refs
+             WHERE reference_kind IN ('extends', 'implements')
+             ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(InheritanceRefRow {
+                id: r.get::<_, i64>(0)?,
+                from_node_id: r.get(1)?,
+                name: r.get(2)?,
+                reference_kind: r.get(3)?,
+                line: r.get(4)?,
+                col: r.get(5)?,
+                file_path: r.get(6)?,
+                language: r.get(7)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Remove every inheritance ref row for `file_path`. Called by incremental
+    /// sync before re-extracting a changed file.
+    pub fn delete_inheritance_refs_in_file(&self, file_path: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM unresolved_refs
+             WHERE reference_kind IN ('extends', 'implements') AND file_path = ?",
+            [file_path],
+        )?)
+    }
+
+    /// Wipe every inheritance ref row in the database. Used by
+    /// `resolve_inheritance` after writing edges.
+    pub fn clear_inheritance_refs(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM unresolved_refs WHERE reference_kind IN ('extends', 'implements')",
+            [],
+        )?)
+    }
+
     /// FTS5 search across nodes_fts (name + qualified_name + docstring + signature).
     pub fn search_nodes(&self, query: &str, limit: usize) -> Result<Vec<Node>> {
         let mut stmt = self.conn.prepare(
@@ -375,6 +554,68 @@ impl Database {
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Page-bounded FTS5 search. Returns one page of up to `page_size`
+    /// nodes starting at `offset`. v0.4.0 — building block for
+    /// [`Self::search_nodes_all`] so callers that need every match (the
+    /// resolver passes' `list_*_nodes` helpers) don't have to keep a
+    /// hard cap like the old `limit: 1_000_000`. Empty result signals
+    /// "no more pages".
+    pub fn search_nodes_paged(
+        &self,
+        query: &str,
+        page_size: usize,
+        offset: usize,
+    ) -> Result<Vec<Node>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT n.id, n.kind, n.name, n.qualified_name, n.file_path, n.language,
+                    n.start_line, n.end_line, n.start_column, n.end_column,
+                    n.docstring, n.signature, n.visibility,
+                    n.is_exported, n.is_async, n.is_static, n.is_abstract,
+                    n.decorators, n.type_parameters, n.updated_at
+             FROM nodes n
+             JOIN nodes_fts f ON f.rowid = n.rowid
+             WHERE nodes_fts MATCH ?
+             LIMIT ? OFFSET ?",
+        )?;
+        let rows = stmt.query_map(params![query, page_size as i64, offset as i64], row_to_node)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Fetch every node matching `query`, paging through 50k rows at a
+    /// time so we never instantiate a single massive result set. Stops
+    /// when a page comes back shorter than `page_size` (the SQLite
+    /// convention for "end of stream"). Used by the resolver passes
+    /// that historically capped at 1M; this removes the cap entirely
+    /// while still bounding peak memory at one page.
+    ///
+    /// `hard_max` is a safety brake — defaults to `usize::MAX` if you
+    /// pass `None`. Real callers usually want `Some(5_000_000)` or so
+    /// to catch runaway queries.
+    pub fn search_nodes_all(&self, query: &str, hard_max: Option<usize>) -> Result<Vec<Node>> {
+        const PAGE: usize = 50_000;
+        let cap = hard_max.unwrap_or(usize::MAX);
+        let mut out: Vec<Node> = Vec::new();
+        let mut offset = 0;
+        loop {
+            let take = PAGE.min(cap.saturating_sub(out.len()));
+            if take == 0 {
+                break;
+            }
+            let page = self.search_nodes_paged(query, take, offset)?;
+            let n = page.len();
+            out.extend(page);
+            if n < take {
+                break; // short page → exhausted
+            }
+            offset += n;
         }
         Ok(out)
     }

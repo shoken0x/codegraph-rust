@@ -10,19 +10,27 @@ The user just opened a project you don't know. Before spelunking with
 
 ## Recipe
 
-1. **`codegraph_status`** — confirm the index exists. If `nodes: 0` tell
-   the user to run `codegraph-rust init && codegraph-rust index` first
-   (don't try to do it yourself unless they ask).
+1. **`codegraph_status`** — confirm the index exists. The output now
+   breaks edges out per kind (calls / imports / extends / implements);
+   if `calls: 0` on a non-trivial repo, the user probably needs to
+   re-index with the current binary. If `nodes: 0` tell them to run
+   `codegraph-rust init && codegraph-rust index` first (don't do it
+   yourself unless asked).
 2. **`codegraph_languages`** — extension breakdown. Tells you the
    dominant language(s). If you see `ts: 200, py: 5`, the project is a
    TypeScript app with token Python; don't ask "is this Python?".
 3. **`codegraph_files` limit:30** — first 30 indexed paths. Cluster by
    directory in your head — `src/`, `tests/`, `crates/foo/`, etc.
-4. **`codegraph_search` `kind:function name:main`** (or the language's
-   entry-point pattern: `kind:function name:main` / `kind:class name:App` /
-   `kind:function name:handler`). Gives you the program's spine.
+4. **`codegraph_search` `kind:function main`** (or the language's
+   entry-point pattern: `kind:function main` / `kind:class App` /
+   `kind:function handler`). Gives you the program's spine.
+5. **`codegraph_explore` query:"<top hit name>"** — one-call expansion
+   of the entry-point's neighbourhood (callers + callees + imports +
+   extends + implements + signature + docstring). Often the single
+   most useful tool for getting oriented; previously required 4 chained
+   calls.
 
-After those 4 calls you have a 1-minute briefing. Now answer the user.
+After those 5 calls you have a 1-minute briefing. Now answer the user.
 
 ## What NOT to do
 
@@ -36,5 +44,7 @@ After those 4 calls you have a 1-minute briefing. Now answer the user.
 ## When this skill does NOT apply
 
 - The user already pointed you at a specific file / function. Just read it.
-- The codebase has no `.codegraph/` dir AND the user hasn't asked you to
-  index it. Indexing is a side-effect, ask first.
+- The codebase has no `.codegraph-rust/` dir AND the user hasn't asked
+  you to index it. Indexing is a side-effect, ask first. (The legacy
+  `.codegraph/` directory belongs to the original TypeScript port; the
+  Rust port uses `.codegraph-rust/` to coexist.)

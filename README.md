@@ -34,10 +34,10 @@ The bootstrap will:
    any sibling MCP servers you already have.
 
 After restarting your IDE, Claude / Cursor / Codex all see a `codegraph`
-MCP server with 10 tools (`codegraph_search`, `codegraph_callers`,
+MCP server with 11 tools (`codegraph_search`, `codegraph_callers`,
 `codegraph_callees`, `codegraph_impact`, `codegraph_context`,
 `codegraph_resolve`, `codegraph_status`, `codegraph_files`,
-`codegraph_languages`, `codegraph_get_node`).
+`codegraph_languages`, `codegraph_get_node`, `codegraph_explore`).
 
 Index any project:
 

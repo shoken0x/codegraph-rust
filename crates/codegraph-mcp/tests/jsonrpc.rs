@@ -3,7 +3,7 @@
 //! The server accepts JSON-RPC 2.0 requests, dispatches to tool handlers,
 //! and returns a string response. Tools mirror the TS MCP server.
 
-use codegraph_core::{Language, Node, NodeKind};
+use codegraph_core::{Edge, EdgeKind, Language, Node, NodeKind};
 use codegraph_db::Database;
 use codegraph_mcp::McpServer;
 use serde_json::json;
@@ -80,6 +80,7 @@ fn tools_list_returns_codegraph_tools() {
         "codegraph_resolve",
         "codegraph_languages",
         "codegraph_context",
+        "codegraph_explore",
     ] {
         assert!(
             names.contains(&required),
@@ -473,6 +474,179 @@ fn context_tokenises_natural_language_task() {
     assert!(
         text.contains("calculateTotal"),
         "context must match identifier hidden inside natural-language task: {text}"
+    );
+}
+
+// ----- codegraph_explore -------------------------------------------------
+
+fn mk_fn_node(id: &str, name: &str, file: &str, line: u32) -> Node {
+    Node::new(
+        id.into(),
+        NodeKind::Function,
+        name.into(),
+        format!("{file}::{name}"),
+        file.into(),
+        Language::Typescript,
+        line,
+        line + 5,
+        0,
+        1,
+        1,
+    )
+}
+
+fn mk_edge(src: &str, tgt: &str, kind: EdgeKind) -> Edge {
+    Edge {
+        source: src.into(),
+        target: tgt.into(),
+        kind,
+        metadata: None,
+        line: None,
+        column: None,
+        provenance: None,
+    }
+}
+
+/// Build a richly-connected fixture: `center` is called by `up`, calls
+/// `down`, imports `lib`, extends `base`, implements `iface`. Plus a
+/// `grand` that calls `up` (for depth=2 reachability).
+fn explore_fixture() -> (TempDir, McpServer) {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("g.db");
+    {
+        let db = Database::open(&db_path).unwrap();
+        for (id, name, file, line) in [
+            ("center", "centerFn", "src/c.ts", 10),
+            ("up", "upFn", "src/c.ts", 20),
+            ("down", "downFn", "src/c.ts", 30),
+            ("lib", "libFn", "src/lib.ts", 5),
+            ("base", "BaseClass", "src/base.ts", 1),
+            ("iface", "IFace", "src/iface.ts", 1),
+            ("grand", "grandFn", "src/c.ts", 40),
+        ] {
+            db.upsert_node(&mk_fn_node(id, name, file, line)).unwrap();
+        }
+        db.upsert_edge(&mk_edge("up", "center", EdgeKind::Calls))
+            .unwrap();
+        db.upsert_edge(&mk_edge("center", "down", EdgeKind::Calls))
+            .unwrap();
+        db.upsert_edge(&mk_edge("center", "lib", EdgeKind::Imports))
+            .unwrap();
+        db.upsert_edge(&mk_edge("center", "base", EdgeKind::Extends))
+            .unwrap();
+        db.upsert_edge(&mk_edge("center", "iface", EdgeKind::Implements))
+            .unwrap();
+        db.upsert_edge(&mk_edge("grand", "up", EdgeKind::Calls))
+            .unwrap();
+    }
+    (dir, McpServer::open(db_path).unwrap())
+}
+
+#[test]
+fn explore_by_id_returns_node_block_with_neighbour_sections() {
+    let (_d, s) = explore_fixture();
+    let resp = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_explore", "arguments": { "id": "center" } }),
+    );
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("# Explore: centerFn"),
+        "want header for starting node: {text}"
+    );
+    assert!(
+        text.contains("src/c.ts:10"),
+        "want file:line header: {text}"
+    );
+    for section in [
+        "## Callers (1)",
+        "## Callees (1)",
+        "## Imports (1)",
+        "## Extends (1)",
+        "## Implements (1)",
+    ] {
+        assert!(
+            text.contains(section),
+            "want section `{section}` in output: {text}"
+        );
+    }
+    // Each neighbour line must echo the chain-able id.
+    for id_marker in ["id:up", "id:down", "id:lib", "id:base", "id:iface"] {
+        assert!(
+            text.contains(id_marker),
+            "want `{id_marker}` for chaining: {text}"
+        );
+    }
+}
+
+#[test]
+fn explore_by_query_resolves_to_top_hit() {
+    let (_d, s) = explore_fixture();
+    let resp = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_explore", "arguments": { "query": "centerFn" } }),
+    );
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("# Explore: centerFn"),
+        "query must resolve to top hit: {text}"
+    );
+    assert!(text.contains("## Callees (1)"), "neighbourhood: {text}");
+}
+
+#[test]
+fn explore_omits_empty_sections_for_isolated_node() {
+    let (_d, s) = server_with_data();
+    let resp = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_explore", "arguments": { "id": "abc" } }),
+    );
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("# Explore: calculateTotal"),
+        "header must render: {text}"
+    );
+    for empty in [
+        "## Callers",
+        "## Callees",
+        "## Imports",
+        "## Extends",
+        "## Implements",
+    ] {
+        assert!(
+            !text.contains(empty),
+            "isolated node must omit `{empty}` section: {text}"
+        );
+    }
+}
+
+#[test]
+fn explore_with_depth_2_reaches_grandcallers() {
+    let (_d, s) = explore_fixture();
+    // depth=1 must NOT reach grand (it calls `up`, not `center` directly).
+    let resp_d1 = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_explore", "arguments": { "id": "center", "depth": 1 } }),
+    );
+    let text_d1 = resp_d1["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        !text_d1.contains("id:grand"),
+        "depth=1 should not reach grand: {text_d1}"
+    );
+    // depth=2 must reach grand via callers-of-callers.
+    let resp_d2 = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_explore", "arguments": { "id": "center", "depth": 2 } }),
+    );
+    let text_d2 = resp_d2["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text_d2.contains("id:grand"),
+        "depth=2 should reach grand (callers-of-callers): {text_d2}"
     );
 }
 

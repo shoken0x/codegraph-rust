@@ -28,7 +28,12 @@ const https = require("https");
 const { URL } = require("url");
 
 const VERSION = require("../package.json").version;
-const REPO = "peterctwang/codegraph-rust";
+// Public mirror — the postinstall must work for anyone running
+// `npm install` without a GitHub token. Source repo is at
+// peterctwang/codegraph-rust (private); peterctwang/codegraph-rust-public
+// gets every release mirrored automatically by mirror-to-public.yml,
+// so we always have a tokenless download URL here.
+const REPO = "peterctwang/codegraph-rust-public";
 const RELEASE_BASE = `https://github.com/${REPO}/releases/download/v${VERSION}`;
 
 const TARGETS = {

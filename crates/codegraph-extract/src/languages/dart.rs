@@ -5,7 +5,7 @@
 //! safety. `function_signature` covers functions and `method_signature`
 //! covers methods inside classes.
 
-use crate::{node_id, ExtractError, ExtractInput, ExtractResult, Result};
+use crate::{node_id, CallSite, ExtractError, ExtractInput, ExtractResult, Result};
 use codegraph_core::{Node, NodeKind, Visibility};
 use tree_sitter::{Node as TsNode, Parser};
 
@@ -21,22 +21,55 @@ pub fn extract(input: &ExtractInput<'_>) -> Result<ExtractResult> {
             path: input.path.to_string(),
         })?;
     let mut nodes = Vec::new();
+    let mut call_sites = Vec::new();
     let bytes = input.source.as_bytes();
-    walk(tree.root_node(), bytes, input, None, false, &mut nodes);
+    walk(
+        tree.root_node(),
+        bytes,
+        input,
+        None,
+        false,
+        None,
+        &mut nodes,
+        &mut call_sites,
+    );
     Ok(ExtractResult {
         nodes,
+        call_sites,
         ..Default::default()
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     node: TsNode,
     src: &[u8],
     input: &ExtractInput<'_>,
     parent: Option<&str>,
     in_class: bool,
+    enclosing_id: Option<&str>,
     out: &mut Vec<Node>,
+    calls: &mut Vec<CallSite>,
 ) {
+    if let Some(enc) = enclosing_id {
+        // tree-sitter-dart names invocations variously; try multiple shapes.
+        if matches!(
+            node.kind(),
+            "invocation_expression" | "method_invocation" | "function_expression_invocation"
+        ) {
+            if let Some(name) = dart_callee_name(node, src) {
+                let start = node.start_position();
+                calls.push(CallSite {
+                    enclosing_id: enc.to_string(),
+                    name,
+                    file_path: input.path.to_string(),
+                    start_line: (start.row as u32) + 1,
+                    start_column: start.column as u32,
+                });
+            }
+        }
+    }
+
     let kind = match node.kind() {
         "class_definition" | "class_declaration" => Some(NodeKind::Class),
         "method_signature" => Some(NodeKind::Method),
@@ -51,6 +84,7 @@ fn walk(
     };
 
     let mut next_in_class = in_class;
+    let mut next_enclosing: Option<String> = enclosing_id.map(|s| s.to_string());
     let this_short = if let Some(k) = kind {
         if let Some(name) = name_of(node, src) {
             let short = match parent {
@@ -62,7 +96,7 @@ fn walk(
             let start = node.start_position();
             let end = node.end_position();
             let mut n = Node::new(
-                id,
+                id.clone(),
                 k,
                 name.to_string(),
                 qname,
@@ -87,6 +121,9 @@ fn walk(
             if matches!(k, NodeKind::Class) {
                 next_in_class = true;
             }
+            if matches!(k, NodeKind::Function | NodeKind::Method) {
+                next_enclosing = Some(id.clone());
+            }
             Some(short)
         } else {
             if matches!(k, NodeKind::Class) {
@@ -100,8 +137,32 @@ fn walk(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, src, input, this_short.as_deref(), next_in_class, out);
+        walk(
+            child,
+            src,
+            input,
+            this_short.as_deref(),
+            next_in_class,
+            next_enclosing.as_deref(),
+            out,
+            calls,
+        );
     }
+}
+
+fn dart_callee_name(node: TsNode, src: &[u8]) -> Option<String> {
+    // Best-effort: look for an identifier child, or recurse into the function
+    // expression.
+    let mut cursor = node.walk();
+    let mut last: Option<String> = None;
+    for child in node.children(&mut cursor) {
+        if child.kind() == "identifier" {
+            if let Ok(s) = std::str::from_utf8(&src[child.byte_range()]) {
+                last = Some(s.to_string());
+            }
+        }
+    }
+    last
 }
 
 fn name_of<'a>(node: TsNode, src: &'a [u8]) -> Option<&'a str> {
