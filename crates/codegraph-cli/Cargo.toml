@@ -26,6 +26,10 @@ serde_json = { workspace = true }
 anyhow = "1"
 walkdir = "2"
 sha2 = "0.10"
+# Tiny sync HTTP client for the v0.5.3 auto-update check. No async
+# runtime, ~50 KB after LTO. `json` feature pulls in serde_json (already
+# a dep); `tls` defaults to rustls.
+ureq = { version = "2", features = ["json"] }
 
 [features]
 default = []

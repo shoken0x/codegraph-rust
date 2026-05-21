@@ -3,6 +3,73 @@
 All notable changes to the Rust rewrite of CodeGraph. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.3] - 2026-05-21
+
+### Added — auto-update for the `serve` path
+
+Multi-machine installs no longer need a manual upgrade dance. When
+the MCP server starts, it asynchronously checks
+`peterctwang/codegraph-rust-public` for a newer release and downloads
+the matching platform binary to `<exe>.pending`. The next time
+Claude Desktop / Cursor / Codex / opencode spawns the subprocess,
+`main()` swaps the `.pending` file in via a quick rename dance and
+the new version is live — no user action required beyond the natural
+IDE restart.
+
+- New `crates/codegraph-cli/src/auto_update.rs`. Two public entry
+  points:
+  - `try_apply_pending_update()` — called at the very top of
+    `main()`. On Windows, renaming an open `.exe` is allowed, so we
+    move the running binary aside (`.old`) and rename `.pending` →
+    `.exe`. The currently-running process keeps its in-memory image
+    (so the user's MCP session isn't disturbed); the swap takes
+    effect on the next spawn.
+  - `check_for_update_in_background(data_dir)` — called once at the
+    top of `cmd_serve`. Spawns a thread that hits the GitHub API,
+    compares versions, downloads the matching asset for the current
+    platform triple, and writes the staging file. Fire-and-forget;
+    never blocks MCP startup; failures are logged to
+    `<data_dir>/server.log` and ignored. Per-platform asset name
+    resolved at compile time via `cfg!()`.
+- Atomic-ish download: writes to `<exe>.downloading` first, then
+  renames to `<exe>.pending` after a successful write so an
+  interrupted download never leaves a half-baked `.pending`.
+- **Opt-out**: set `CODEGRAPH_NO_AUTO_UPDATE=1` to disable both the
+  network check AND the pending-apply (so a stale `.pending` on disk
+  won't take effect either). Useful for offline / air-gapped use, or
+  for users who want manual control of upgrades.
+- Only `serve` triggers the check. Other subcommands
+  (`index`/`status`/`query`/etc.) never call home; they only honour
+  any already-downloaded `.pending` at startup.
+- 4 new unit tests cover semver comparison, pending-path
+  construction, and the env-var opt-out.
+
+### Internal
+
+- New runtime dep: `ureq = "2"` (sync HTTP client, rustls TLS). No
+  async runtime added to the default binary — `ureq` was chosen over
+  `reqwest`/`hyper` precisely because it stays single-threaded
+  blocking and the calling code runs in a `std::thread::spawn`.
+- Binary size delta (with `--features lsp`, the release default):
+  34.8 MB → 36.4 MB (+1.6 MB; ureq + rustls + webpki). Default
+  build without `--features lsp` grows by the same ~1.6 MB.
+- `peterctwang/codegraph-rust-public` is hardcoded as the upstream;
+  set up so anonymous fetches work for any user, no PAT required.
+
+### How to verify in the wild
+
+Set up two machines, both running the v0.5.2 binary. Push v0.5.3
+to the public repo. Within seconds of either machine spawning
+`serve` (e.g. via Claude Desktop), check
+`.codegraph-rust/server.log`:
+
+```
+[<ts>] [update] downloaded v0.5.3 to …/codegraph-rust.exe.pending — next launch will apply
+```
+
+Restart Claude Desktop. The next time `codegraph-rust --version`
+runs (CLI or MCP), it reports `0.5.3`.
+
 ## [0.5.2] - 2026-05-21
 
 ### Added — smart default workflow
@@ -1120,6 +1187,7 @@ are fixed in this release and pinned by regression tests.
 - Wire-compatible with the TypeScript reference: same `.codegraph/codegraph.db`
   schema, same MCP tool envelopes, same enum string values.
 
+[0.5.3]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.5.3
 [0.5.2]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.5.2
 [0.5.1]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.5.1
 [0.5.0]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.5.0

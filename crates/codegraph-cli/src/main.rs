@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
+mod auto_update;
+
 fn content_hash(s: &str) -> String {
     let mut h = Sha256::new();
     h.update(s.as_bytes());
@@ -162,6 +164,15 @@ impl From<LocationArg> for Location {
 }
 
 fn main() -> Result<()> {
+    // v0.5.3 — if a previous `serve` background-downloaded a newer
+    // binary to `<exe>.pending`, swap it in NOW so the spawn picks
+    // up the new version. No-op when no .pending is present or when
+    // `CODEGRAPH_NO_AUTO_UPDATE=1`. Runs BEFORE clap parsing so the
+    // new binary's argument surface is honoured (e.g. flags added
+    // between versions).
+    if let Some(msg) = auto_update::try_apply_pending_update() {
+        eprintln!("[update] {msg}");
+    }
     let cli = Cli::parse();
     let cwd = std::env::current_dir()?;
     // One-shot migration of legacy `.codegraph/` from v0.1.x/v0.2.0 →
@@ -589,6 +600,13 @@ fn cmd_serve(root: &Path) -> Result<()> {
     // IDE's MCP log path (`%APPDATA%\Claude\logs\mcp-server-*.log` etc).
     // stderr keeps working — this is additive.
     install_server_log_panic_hook(&dir);
+    // v0.5.3 — kick off the GitHub release check in a background
+    // thread. Never blocks MCP startup; if a newer release exists,
+    // the binary lands at `<exe>.pending` and the NEXT spawn (e.g.
+    // after the user restarts Claude Desktop) swaps it in via
+    // `auto_update::try_apply_pending_update`. Disable via
+    // `CODEGRAPH_NO_AUTO_UPDATE=1`.
+    auto_update::check_for_update_in_background(dir.clone());
     let server = codegraph_mcp::McpServer::open(db_path(root)).context("open db for serve")?;
     if let Err(e) = server.serve_stdio() {
         append_server_log(&dir, &format!("serve_stdio error: {e:#}"));
