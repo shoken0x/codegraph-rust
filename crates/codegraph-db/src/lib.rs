@@ -332,10 +332,7 @@ impl Database {
     /// `high` (= same-directory match) is the right tradeoff:
     /// same-dir is overwhelmingly correct, anything else is worth a
     /// second look.
-    pub fn find_low_confidence_calls(
-        &self,
-        language: &str,
-    ) -> Result<Vec<LowConfidenceCallRow>> {
+    pub fn find_low_confidence_calls(&self, language: &str) -> Result<Vec<LowConfidenceCallRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT e.source, e.target, n.file_path, e.line, e.col
              FROM edges e
