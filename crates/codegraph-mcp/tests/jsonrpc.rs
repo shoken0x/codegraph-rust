@@ -39,11 +39,35 @@ fn rpc(server: &McpServer, method: &str, params: serde_json::Value) -> serde_jso
         "method": method,
         "params": params,
     });
-    let resp = server
-        .handle_raw(&req.to_string())
-        .unwrap()
+    let mut frames = server.handle_raw(&req.to_string()).unwrap();
+    let resp = frames
+        .pop()
         .expect("request with id must produce a response");
     serde_json::from_str(&resp).unwrap()
+}
+
+/// Drive an `initialize` handshake declaring listChanged support, then
+/// return the server primed in dynamic mode. Used by v0.6.0 tier tests.
+fn init_dynamic(server: &McpServer) {
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "initialize",
+        "params": { "capabilities": { "tools": { "listChanged": true } } },
+    });
+    let _ = server.handle_raw(&req.to_string()).unwrap();
+}
+
+/// Initialize without any listChanged capability (the "Cursor / Codex /
+/// opencode" path). Server falls back to static all-11 registration.
+fn init_static(server: &McpServer) {
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "initialize",
+        "params": {},
+    });
+    let _ = server.handle_raw(&req.to_string()).unwrap();
 }
 
 #[test]
@@ -184,7 +208,7 @@ fn malformed_json_yields_no_response() {
     // log) instead.
     let (_d, s) = server_with_data();
     let resp = s.handle_raw("not json").unwrap();
-    assert!(resp.is_none(), "parse error must not write to stdout");
+    assert!(resp.is_empty(), "parse error must not write to stdout");
 }
 
 #[test]
@@ -200,7 +224,7 @@ fn notifications_get_no_response() {
         "params": {},
     });
     let resp = s.handle_raw(&notif.to_string()).unwrap();
-    assert!(resp.is_none(), "notifications must not produce a response");
+    assert!(resp.is_empty(), "notifications must not produce a response");
 }
 
 #[test]
@@ -661,5 +685,221 @@ fn null_id_treated_as_notification() {
         "method": "tools/list",
     });
     let resp = s.handle_raw(&notif.to_string()).unwrap();
-    assert!(resp.is_none(), "null-id frame must not produce a response");
+    assert!(resp.is_empty(), "null-id frame must not produce a response");
+}
+
+// ----- v0.6.0 dynamic tier registration --------------------------------
+
+fn tool_names(resp: &serde_json::Value) -> Vec<String> {
+    resp["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|t| t["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn dynamic_mode_starts_with_boot_tier_only() {
+    let (_d, s) = server_with_data();
+    init_dynamic(&s);
+    let resp = rpc(&s, "tools/list", json!({}));
+    let names = tool_names(&resp);
+    assert!(
+        names.contains(&"codegraph_search".into()),
+        "boot tier must include search: {names:?}"
+    );
+    assert!(
+        names.contains(&"codegraph_load_tier".into()),
+        "dynamic mode must advertise the opener: {names:?}"
+    );
+    assert_eq!(
+        names.len(),
+        2,
+        "boot tier should be exactly 2 tools, got {names:?}"
+    );
+    // Sanity: initialize result advertises listChanged.
+    let init = rpc(
+        &s,
+        "initialize",
+        json!({ "capabilities": { "tools": { "listChanged": true } } }),
+    );
+    assert_eq!(
+        init["result"]["capabilities"]["tools"]["listChanged"],
+        json!(true),
+        "server must echo listChanged when client supports it"
+    );
+}
+
+#[test]
+fn static_mode_registers_all_tools() {
+    let (_d, s) = server_with_data();
+    init_static(&s);
+    let resp = rpc(&s, "tools/list", json!({}));
+    let names = tool_names(&resp);
+    for required in [
+        "codegraph_search",
+        "codegraph_get_node",
+        "codegraph_callers",
+        "codegraph_callees",
+        "codegraph_impact",
+        "codegraph_status",
+        "codegraph_files",
+        "codegraph_resolve",
+        "codegraph_languages",
+        "codegraph_context",
+        "codegraph_explore",
+    ] {
+        assert!(
+            names.iter().any(|n| n == required),
+            "static mode must include `{required}`: {names:?}"
+        );
+    }
+    assert!(
+        !names.iter().any(|n| n == "codegraph_load_tier"),
+        "static mode must suppress the opener (it would be useless): {names:?}"
+    );
+    assert_eq!(names.len(), 11, "expected exactly 11 tools, got {names:?}");
+}
+
+#[test]
+fn load_tier_graph_adds_five_tools() {
+    let (_d, s) = server_with_data();
+    init_dynamic(&s);
+    let _ = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_load_tier", "arguments": { "tier": "graph" } }),
+    );
+    let resp = rpc(&s, "tools/list", json!({}));
+    let names = tool_names(&resp);
+    // boot (search + load_tier) + graph (5) = 7
+    assert_eq!(names.len(), 7, "boot+graph should be 7 tools: {names:?}");
+    for required in [
+        "codegraph_search",
+        "codegraph_get_node",
+        "codegraph_callers",
+        "codegraph_callees",
+        "codegraph_impact",
+        "codegraph_explore",
+        "codegraph_load_tier",
+    ] {
+        assert!(
+            names.iter().any(|n| n == required),
+            "want `{required}` after load_tier(graph): {names:?}"
+        );
+    }
+}
+
+#[test]
+fn load_tier_all_loads_everything() {
+    let (_d, s) = server_with_data();
+    init_dynamic(&s);
+    let _ = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_load_tier", "arguments": { "tier": "all" } }),
+    );
+    let resp = rpc(&s, "tools/list", json!({}));
+    let names = tool_names(&resp);
+    // 11 tools + load_tier
+    assert_eq!(
+        names.len(),
+        12,
+        "dynamic + everything loaded should be 12: {names:?}"
+    );
+    assert!(names.iter().any(|n| n == "codegraph_load_tier"));
+    assert!(names.iter().any(|n| n == "codegraph_status"));
+    assert!(names.iter().any(|n| n == "codegraph_callers"));
+}
+
+#[test]
+fn load_tier_unknown_returns_error() {
+    let (_d, s) = server_with_data();
+    init_dynamic(&s);
+    let resp = rpc(
+        &s,
+        "tools/call",
+        json!({ "name": "codegraph_load_tier", "arguments": { "tier": "badtier" } }),
+    );
+    assert!(
+        resp["error"].is_object(),
+        "unknown tier must return JSON-RPC error: {resp}"
+    );
+    assert_eq!(resp["error"]["code"], -32602, "expect InvalidParams code");
+}
+
+#[test]
+fn load_tier_idempotent() {
+    let (_d, s) = server_with_data();
+    init_dynamic(&s);
+    // First call: should load and emit notification.
+    let first = s
+        .handle_raw(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "codegraph_load_tier", "arguments": { "tier": "graph" } },
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert_eq!(first.len(), 2, "first load: notification + result");
+    // Second call: idempotent, no notification (nothing changed).
+    let second = s
+        .handle_raw(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "codegraph_load_tier", "arguments": { "tier": "graph" } },
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert_eq!(
+        second.len(),
+        1,
+        "second load: just the result, no duplicate notification"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&second[0]).unwrap();
+    let text = parsed["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("already loaded"),
+        "idempotent reply should mention already-loaded state: {text}"
+    );
+}
+
+#[test]
+fn list_changed_notification_emitted_on_load() {
+    // Decision: `handle_raw` returns `Vec<String>` now (one outbound
+    // frame per element). This keeps the test in-process — no need to
+    // drive a subprocess or capture real stdout — while still verifying
+    // ORDER: the notification must precede the tool-call result, so the
+    // client sees the new tools before any follow-up call uses them.
+    let (_d, s) = server_with_data();
+    init_dynamic(&s);
+    let frames = s
+        .handle_raw(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": { "name": "codegraph_load_tier", "arguments": { "tier": "graph" } },
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert_eq!(frames.len(), 2, "expected notification + result");
+    let notif: serde_json::Value = serde_json::from_str(&frames[0]).unwrap();
+    assert_eq!(notif["jsonrpc"], "2.0");
+    assert_eq!(notif["method"], "notifications/tools/list_changed");
+    assert!(
+        notif.get("id").is_none(),
+        "notifications must not carry an id: {notif}"
+    );
+    let result: serde_json::Value = serde_json::from_str(&frames[1]).unwrap();
+    assert_eq!(result["id"], json!(7), "result must echo request id");
+    assert!(result["result"]["content"].is_array());
 }

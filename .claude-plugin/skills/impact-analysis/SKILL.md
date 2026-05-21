@@ -31,6 +31,17 @@ You usually start with a symbol *name*, not an id. Two paths:
   appears as `id:<value>` at the end of each search row; the first 8
   chars are usually enough (v0.2.5+ accepts id prefixes).
 
+## Loading more tools (v0.6.0+)
+
+If `codegraph_callers` / `codegraph_impact` / `codegraph_explore` etc.
+aren't visible in your tool list, the server is in **dynamic mode** —
+only `codegraph_search` + `codegraph_load_tier` are advertised at boot.
+Call `codegraph_load_tier(tier="graph")` first to enable graph-
+traversal tools (one call adds 5 tools: callers / callees / impact /
+explore / get_node). For admin tools use `tier="admin"`; `tier="all"`
+loads both. Static-mode clients (Cursor / Codex / opencode) won't see
+the opener — they get every tool up-front like in v0.5.x.
+
 ## Confidence labels (v0.3.4+)
 
 `_explore`'s Imports / Extends / Implements rows may carry a

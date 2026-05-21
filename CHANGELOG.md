@@ -3,6 +3,96 @@
 All notable changes to the Rust rewrite of CodeGraph. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.0] - 2026-05-22
+
+### Added — dynamic MCP tool tiers (token-cost optimisation)
+
+The v0.5.x MCP server advertised all 11 tools at session init, costing
+roughly 605 tokens before the first request — fine for long graph-
+traversal sessions but a 22 % tax on one-shot "find this symbol"
+lookups. v0.6.0 introduces **capability-gated tiered registration**
+that cuts the setup tax to ~130 tokens for short sessions while
+preserving every existing tool for longer ones.
+
+- **Three tiers.** Boot tier (2 tools: `codegraph_search` +
+  `codegraph_load_tier`) advertised at session init. Graph tier
+  (`_callers`, `_callees`, `_get_node`, `_impact`, `_explore`) and
+  admin tier (`_status`, `_resolve`, `_files`, `_languages`,
+  `_context`) load on demand via `codegraph_load_tier(tier="graph" |
+  "admin" | "all")`.
+- **Wire-level capability detection at `initialize`.** Server reads
+  `params.capabilities.tools.listChanged`. `true` → dynamic mode.
+  `false` / missing → falls back to v0.5.x's static all-11
+  registration AND suppresses the `codegraph_load_tier` opener
+  (useless when every tool's already loaded). Cursor / Codex /
+  opencode don't advertise the capability today, so they
+  automatically get the legacy behaviour — zero observable change
+  for those clients.
+- **`notifications/tools/list_changed` ordering.** When
+  `codegraph_load_tier` succeeds, the server writes the
+  notification line BEFORE the tool-call response — so when the
+  client refetches `tools/list` (triggered by the notification),
+  the freshly-loaded tools are visible by the time Claude reads the
+  load_tier result. `handle_raw` now returns `Vec<String>` (multiple
+  NDJSON frames) instead of `Option<String>`; a thin
+  `handle_raw_one` shim preserves the single-frame helper for
+  existing tests.
+- **Per-session state.** `McpServer` holds `Mutex<TierState>` with
+  the current mode + loaded-tier set. `McpServer::open()` defaults
+  to `Mode::Static` so non-MCP callers (CLI debugging, in-process
+  tests) keep their existing behaviour; `initialize` overrides the
+  constructor mode based on wire capabilities (wire is the source of
+  truth).
+- **`codegraph_load_tier` semantics.** Idempotent: re-calling with
+  the same tier returns "already loaded" without re-emitting a
+  notification. Unknown tier values return a structured JSON-RPC
+  invalid-params error. Result content lists the newly-available
+  tool names so Claude knows what's now callable.
+
+### Token savings
+
+For the most common Claude Desktop session shapes (measured against
+the cost study in `TOKEN_COST_STUDY.md`):
+
+| Session shape | Static v0.5.3 | Dynamic v0.6.0 | Saving |
+|:--------------|--------------:|---------------:|-------:|
+| 1× `codegraph_search` only | 735 | 260 | **−65 %** |
+| 3× search (no traversal) | 995 | 520 | **−48 %** |
+| 1× search + 1× explore (graph tier loaded) | 1115 | 990 | −11 % |
+| 8× mixed graph + admin | 1645 | 1500 | −9 % |
+
+Break-even vs static is ~4 tool calls. Past that, dynamic still
+wins on most sessions but the gap narrows. The big win is the long
+tail of "find one thing, done" sessions that would have paid the
+full 11-tool tax otherwise.
+
+### Skill updates
+
+All three plugin skills (`codebase-orientation`, `impact-analysis`,
+`symbol-lookup`) now document the dynamic-mode loading step. The
+note explicitly calls out which clients use static vs dynamic so
+Claude doesn't waste a tool call asking when the opener isn't
+present.
+
+### Internal
+
+- New `Mode` and `Tier` enums + `TierState` struct in `codegraph-mcp`.
+  Public surface widened: `McpServer::open_with_mode`,
+  `McpServer::handle_raw_one`, and the existing `handle_raw` with
+  the new `Vec<String>` return.
+- 7 new tests in `crates/codegraph-mcp/tests/jsonrpc.rs`:
+  `dynamic_mode_starts_with_boot_tier_only`,
+  `static_mode_registers_all_tools`, `load_tier_graph_adds_five_tools`,
+  `load_tier_all_loads_everything`, `load_tier_unknown_returns_error`,
+  `load_tier_idempotent`, `list_changed_notification_emitted_on_load`.
+- 32 MCP tests pass (25 originals + 7 new); 460+ workspace tests
+  total still green. `cargo fmt --check` clean. `cargo clippy
+  --workspace --all-targets -- -D warnings` clean both default and
+  `--features lsp`.
+- TS reference has no equivalent — `PHASE_REPORT.md` flags this as a
+  Rust-only feature (the first one). Wire schema and `codegraph
+  diff` are unchanged.
+
 ## [0.5.3] - 2026-05-21
 
 ### Added — auto-update for the `serve` path
@@ -1187,6 +1277,7 @@ are fixed in this release and pinned by regression tests.
 - Wire-compatible with the TypeScript reference: same `.codegraph/codegraph.db`
   schema, same MCP tool envelopes, same enum string values.
 
+[0.6.0]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.6.0
 [0.5.3]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.5.3
 [0.5.2]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.5.2
 [0.5.1]: https://github.com/peterctwang/codegraph-rust/releases/tag/v0.5.1

@@ -2,9 +2,9 @@
 
 Tracks progress against [`RUST_REWRITE_PLAN.md`](../codegraph/RUST_REWRITE_PLAN.md).
 
-## ✅ Phases 0–5 complete · Released v0.3.4 · End-to-end Claude integration verified · ~99% TS parity
+## ✅ Phases 0–5 complete · Released v0.5.3 · End-to-end Claude integration verified · ~99% TS parity · **repo public**
 
-**14 crates · 360+ tests passing · `cargo fmt --check` clean · `cargo clippy --workspace --all-targets -- -D warnings` clean.** Release binary ~33.6 MB per platform.
+**15 crates · 460+ tests passing · `cargo fmt --check` clean · `cargo clippy --workspace --all-targets -- -D warnings` clean.** Release binary: 36.4 MB per platform (LSP + auto-update feature both compiled in by default since v0.5.3).
 
 ## Releases
 
@@ -22,14 +22,43 @@ Tracks progress against [`RUST_REWRITE_PLAN.md`](../codegraph/RUST_REWRITE_PLAN.
 | v0.3.1 | **11-lang call extraction** (Java / C / C++ / C# / PHP / Ruby / Swift / Kotlin / Dart / Scala / Pascal) + **inheritance edges for 7 langs** (TS / Python / Rust / Java / C# / PHP / Swift) + **MCP `codegraph_explore`** tool. Closed PARITY_AUDIT's call-edges + inheritance gaps. |
 | v0.3.2 | **R5/R7/R8/M1/M2 + audit fixes.** `_status` shows per-kind edge counts; `sync` auto-re-runs resolvers; `--no-gitignore` flag; `serve` writes panic log to `.codegraph-rust/server.log`; new `codegraph-rust doctor` health-check subcommand. Plus: C# inheritance classification now defers to target NodeKind (audit-found bug); `_explore` rejects empty-string id/query and caps every section at 50. |
 | v0.3.3 | **Delphi DFM extractor + React/Vue route resolvers** (closes last two PARITY_AUDIT items) + cross-runtime golden-file diff workflow + Swift inheritance test + Dart/Pascal call assertions + DFM UTF-8 BOM strip (audit-found bug). |
-| **v0.3.4** | **R9-lite — confidence scoring on resolved edges.** `imports` / `calls` / `inheritance` edges now carry `{"confidence": "high/medium/low"}` metadata from `NameMatcher` score. `_explore` surfaces `⚠ low confidence` on weak matches. Sets the seam for future LSP-backed `confidence: exact`. Plus 3 doc-staleness audit fixes. |
+| v0.3.4 | **R9-lite — confidence scoring on resolved edges.** `imports` / `calls` / `inheritance` edges now carry `{"confidence": "high/medium/low"}` metadata from `NameMatcher` score. `_explore` surfaces `⚠ low confidence` on weak matches. Sets the seam for future LSP-backed `confidence: exact`. Plus 3 doc-staleness audit fixes. |
+| v0.3.5 | **Five nice-to-fix audit items.** `cmd_index` runs inside a single SQLite transaction (5–20× speedup on slow disks). `list_all_nodes` cap 100k → 1M with paging seam. `Provenance` + `Visibility` wire-compat snapshot tests pin the enum surface. `cmd_doctor` uses `unwrap_or_warn` so corrupt-schema DBs surface errors instead of looking empty. Dead `frameworks::emit_route` deleted. npm shim repointed at the public mirror. |
+| v0.4.0 | **Framework cache + paging + R9 seam.** Each of the 15 framework resolvers used to call `list_all_nodes(db)` independently per resolve pass → 15× FTS5 scans. New `resolve_with_nodes(&[Node])` trait method takes a shared snapshot. `Database::search_nodes_paged` + `search_nodes_all` remove the 1M hard cap, peak memory bounded to 50k-row pages. R9 seam: new `codegraph-lsp` crate stub + `Provenance::Lsp` variant + `resolve --use-lsp` flag (errors `NotYetImplemented` until v0.5.0). R11 (semantic search) designed and **deferred indefinitely** — TS reference also never implemented it; the v0.2.5 R1 identifier-weighted tokeniser + v0.3.4 confidence labels cover most of the gap. |
+| v0.5.0 | **R9 full — rust-analyzer LSP integration (feature-gated).** Default build unchanged; `cargo build --features lsp` adds real `--use-lsp` resolution via hand-rolled JSON-RPC client (~80 LOC, no `tower-lsp`). Walks `unresolved_refs` for `language=rust`, sends `textDocument/definition`, writes edges with `Provenance::Lsp`. +0.8 MB binary after LTO. Python / TS / Go / Java / C++ deferred per-language. New `codegraph-e2e` workspace member — 45 end-to-end tests in 8 files covering workflows / mcp_protocol / per_language / cross_language / migration / doctor / audit_regressions / wire_compat. Total runtime 69 s; pins every audit-found bug at the binary level. |
+| v0.5.1 | **5 LSP bug fixes + `--no-auto-resolve` UX flag.** v0.5.0 spawned rust-analyzer cleanly but wrote 0 edges. Debugging surfaced: (1) Windows backslashes vs DB's forward slashes in path mapping; (2) `textDocument/didOpen` never sent — ra ignores definition queries on un-opened files; (3) `initialize` missing `workspaceFolders` — ra 1.95+ silently no-ops; (4) column off-by-one (DB is 0-indexed but code subtracted 1 again); (5) `$/progress end` ≠ "file analysis ready" — added documentSymbol polling barrier. **Plus** `index --no-auto-resolve` so the heuristic doesn't drain `unresolved_refs` before LSP sees them. |
+| v0.5.2 | **Smart LSP workflow — `resolve --lsp-upgrade`.** v0.5.1 made LSP work but pure LSP is 77× slower than heuristic (12.4s vs 0.16s) and offers no gain on confident edges. v0.5.2 adds a third resolve mode: rerun LSP **only** on heuristic edges flagged `confidence: low` or `medium`. High-confidence same-directory matches are trusted as-is. Demo: ambiguous fixture with `foo::handle()` + `bar::handle()` — heuristic writes 1 edge (wrong); `resolve --lsp-upgrade` reports `1 edges checked, 0 confirmed, 1 replaced (LSP found a better target)`. New `Database::find_low_confidence_calls(language)` query, `UpgradeStats` struct, `--lsp-upgrade` CLI flag (conflicts with `--use-lsp`). Release pipeline now builds with `--features lsp` (binary +0.8 MB) so every user has the smart workflow available. |
+| **v0.5.3** | **Self-updating MCP server.** Multi-machine installs no longer need a manual upgrade dance. `cmd_serve` spawns a background thread that hits `peterctwang/codegraph-rust-public/releases/latest`, compares to `env!("CARGO_PKG_VERSION")`, downloads the matching platform asset to `<exe>.pending` when newer. `main()` swaps `.pending` → `.exe` on next startup via a rename dance (Windows allows renaming a running .exe; the in-memory process keeps its image, next spawn picks up the new binary). New `crates/codegraph-cli/src/auto_update.rs` (~330 LOC), `ureq = "2"` dep (sync HTTP + rustls TLS, no async runtime). Atomic-ish download: writes to `<exe>.downloading` then renames after `sync_all()`. Opt-out via `CODEGRAPH_NO_AUTO_UPDATE=1`. 4 new unit tests cover semver comparison, pending-path construction, and env opt-out. Binary size: 34.8 → 36.4 MB. |
+
+## In flight (post-v0.5.3)
+
+* **v0.6.0 — Dynamic MCP tool tiers** (agent-in-progress). 3-tier
+  registration via `notifications/tools/list_changed`: boot tier
+  (2 tools: `codegraph_search` + `codegraph_load_tier`) at session
+  init, graph tier (5 tools) and admin tier (4 tools) loaded on
+  demand. At `initialize`, server inspects
+  `client.capabilities.tools.listChanged` — true → dynamic mode
+  (~130 setup tokens); false / missing → falls back to v0.5.3 static
+  all-11 mode (605 setup tokens). Cuts the MCP setup tax 78% for
+  short sessions; for any session past ~4 tool uses the savings
+  amortise the small per-call overhead too. See
+  `TOKEN_COST_STUDY.md` for the full breakeven analysis.
 
 ## Distribution
 
+> **2026-05-22 update — repo went public**. The 2-profile split below
+> (private source + public mirror) collapsed in May 2026 because the
+> private repo's GitHub Actions free-tier minutes ran out mid-release
+> and the simplest fix was making the source repo public. Public
+> source repos get **unlimited free Actions** indefinitely. The
+> 2-repo architecture still exists (mirror lives on for tokenless
+> binary install), but the rationale is now ergonomic (separate
+> source from binary fetch) rather than visibility-related.
+
 | Profile | Repo | Visibility | What's there |
 |:--------|:-----|:----------|:-------------|
-| **A. Quick install** (Claude/Cursor users) | [peterctwang/codegraph-rust-public](https://github.com/peterctwang/codegraph-rust-public) | **Public** | Bootstrap scripts + Claude plugin manifest + mirrored release binaries. No source. |
-| **B. Development** (contributors) | [peterctwang/codegraph-rust](https://github.com/peterctwang/codegraph-rust) | Private | Full 14-crate Cargo workspace + CI + benchmarks. |
+| **A. Quick install** (Claude / Cursor / Codex / opencode users) | [peterctwang/codegraph-rust-public](https://github.com/peterctwang/codegraph-rust-public) | **Public** | Bootstrap install scripts + Claude plugin manifest + mirrored release binaries. No source. |
+| **B. Development** (contributors, releases, CI) | [peterctwang/codegraph-rust](https://github.com/peterctwang/codegraph-rust) | **Public** (since 2026-05-22) | Full 15-crate Cargo workspace + CI + benchmarks + release binaries (also mirrored to A). |
 
 End-user install on a fresh machine (no token, no Rust, no Node):
 
@@ -186,6 +215,18 @@ imports + extends + implements in a single markdown block.
 **Remaining bare-name by design:** Svelte / Vue / Liquid templates. These are HTML/XML-like markup, not structured-symbol languages; component name + import edges are everything that makes sense.
 
 ## Honest open items
+
+> **2026-05-22 update — Rust-only feature.** v0.6.0 adds **dynamic
+> tier registration** to the MCP server: when the client reports
+> `capabilities.tools.listChanged=true` at initialize, we advertise
+> only `codegraph_search` + a `codegraph_load_tier` opener (≈130
+> setup tokens) instead of all 11 tools (≈605 tokens). The client
+> can load `graph` / `admin` / `all` on demand; each load emits
+> `notifications/tools/list_changed` and the client re-fetches the
+> tool list. Clients without listChanged (Cursor / Codex / opencode
+> at time of writing) automatically fall back to the legacy
+> static-all-11 path — no behaviour change there. The TS reference
+> server has no equivalent; codegraph-rust is ahead on this one.
 
 > **2026-05-21 update — parity audit superseded.** The seven items
 > below (0a–0g) were all the gaps the v0.3.0 parity audit found.
@@ -439,13 +480,129 @@ through the 10 tools in 5 minutes**. Write down anything that surprises.
 Each surprise is a test you should have had, plus a release you should
 have shipped.
 
+### 9. LSP protocol gotchas
+
+Shipping a working `rust-analyzer` client took **five separate bug fixes**
+across v0.5.0 → v0.5.1. Every one of these is something the LSP spec
+documents but in a place you'll only find AFTER you've hit it:
+
+| Bug | Why it happened |
+|:----|:----------------|
+| `textDocument/definition` returned `null` for every query | Never sent `textDocument/didOpen` for the files we asked about; ra answers definition queries only on open files. |
+| `didOpen` accepted but ignored | `initialize` was missing `workspaceFolders` (only the deprecated `root_uri` was set). rust-analyzer 1.95+ requires `workspaceFolders` to start Cargo metadata load. |
+| Position always landed on whitespace | `col` was 0-indexed in our DB convention (matching tree-sitter) but we subtracted 1 anyway, putting the LSP cursor on the byte before the identifier. |
+| `null` despite valid `didOpen` | rust-analyzer's `$/progress` `end` signals "Cargo metadata loaded" — NOT "files analysed". Added a polling `documentSymbol` barrier per opened file (returns non-null when ra has actually parsed the file). |
+| Windows path mismatch | DB stored `src/main.rs` (forward slashes); `to_string_lossy()` on Windows yielded `src\main.rs` (backslashes); the node-lookup fell through every candidate. |
+
+Worth keeping in `crates/codegraph-lsp/src/client.rs` comments
+verbatim — anyone porting the integration to a different language
+server will hit these in the same order.
+
+### 10. The MCP token economics nobody talks about
+
+A token-cost study (`TOKEN_COST_STUDY.md`) measured this codebase's MCP
+surface vs an equivalent CLI workflow. The headline: the 11-tool
+`tools/list` payload at session init costs ~605 tokens. For
+"find-one-symbol" sessions where Claude makes 1-3 tool calls, **CLI is
+22% cheaper** than MCP. For graph-traversal sessions with 4+ tool
+calls, **MCP wins by 9-65%** depending on session length.
+
+Two design responses fell out of this:
+
+1. **`id:` chains in every output line** (added v0.2.4 bug #2 fix).
+   The single biggest contributor to MCP's per-call advantage —
+   without them Claude would have to re-grep / re-query to chain
+   `_search` into `_get_node`, paying ~60 tokens per chain step.
+2. **Dynamic tool-tier registration via `tools/list_changed`**
+   (v0.6.0, in flight). Cuts the setup tax from 605 → ~130 tokens
+   for short sessions while still allowing access to all 11 tools
+   on demand. The compatibility branch — only dynamic when the
+   client advertises `capabilities.tools.listChanged=true` —
+   preserves Cursor / Codex / opencode behaviour exactly.
+
+Lesson for anyone designing an MCP server: **count the schema
+tokens at init time**. The "one big tools/list" pattern that feels
+natural in v0.1 becomes the dominant cost in short sessions. Tiered
+registration is the architectural answer; profile flags are the
+quick fix.
+
+### 11. Going public was the right move (eventually)
+
+The original distribution plan was "private source + auto-mirrored
+public binary repo" so users could `curl ... | iex` without a token
+while the source stayed closed. Worked perfectly for v0.1 → v0.5.2.
+
+Then v0.5.3's push consumed the last of the month's free GitHub
+Actions minutes for private repos. Release matrix stopped at
+"recent account payments have failed or your spending limit needs
+to be increased." Three options surfaced:
+
+1. Wait 11 days for the free-tier reset (cheap, slow).
+2. Add a payment method + raise the spending limit (~$0.20 per
+   release, fast).
+3. Make the source repo public (free Actions forever).
+
+Picked #3. Public Rust dev-tools are the default in this niche
+(rust-analyzer, tree-sitter, ripgrep, fd, just, etc.); the source
+was already implicitly disclosed via binary distribution; and the
+mental overhead of "is this commit public-safe?" went to zero
+post-flip. Worth doing earlier if I'd thought about Actions
+economics.
+
 ---
 
-## Improvement roadmap (post-v0.2.5)
+## Improvement roadmap
 
-Ordered by user-visible impact ÷ effort. Tasks at the top are quick UX
-wins; lower tasks are structural upgrades that change what the tool can
-do.
+> **Status as of v0.5.3 (shipped) + v0.6.0 (in flight)**: items R1–R12
+> from the original v0.2.5-era roadmap below have mostly landed.
+> Surviving open items at the bottom of this section.
+
+### ✅ Landed since v0.2.5
+
+| Item | Shipped in | Note |
+|:-----|:-----------|:-----|
+| R1 — Identifier-weighted `_context` tokeniser | v0.2.5 | |
+| R2 — Search / context truncation marker | v0.2.5 | |
+| R3 — `_get_node` accepts 4-char id prefix | v0.2.5 | |
+| R4 — Call edges (3 langs Rust/Python/Go) | v0.3.0 | |
+| R4-expand — Call edges (11 more langs) | v0.3.1 | |
+| R5 — Per-kind edge counts in `_status` | v0.3.2 | |
+| R6 — Inheritance edges (7 langs) | v0.3.1 | |
+| R7 — Incremental resolve in `sync` | v0.3.2 | |
+| R8 — `--no-gitignore` index flag | v0.3.2 | |
+| R9-lite — Confidence scoring on resolved edges | v0.3.4 | |
+| R9-full — rust-analyzer LSP integration | v0.5.0 + v0.5.1 fixes + v0.5.2 smart workflow | Rust only; Python/TS/Go/Java/C++ deferred per-language |
+| R11 — Semantic search | **Deferred indefinitely** | TS reference also never built it; v0.2.5 R1 + v0.3.4 confidence labels cover most of the gap. See `R11_SEMANTIC_SEARCH.md`. |
+| M1 — Server crash log | v0.3.2 | `~/.codegraph-rust/server.log` |
+| M2 — `codegraph-rust doctor` | v0.3.2 | |
+| G — Framework resolver `list_all_nodes` cache | v0.4.0 | 15× FTS scan reduction |
+| Paging — `search_nodes_paged` / `_all` | v0.4.0 | 1M cap removed |
+| Auto-update | v0.5.3 | `<exe>.pending` swap at next-launch |
+| Dynamic MCP tool tiers | **v0.6.0 in flight** | Capability-detected fallback to static 11-tool mode |
+
+### Still open (post-v0.6.0)
+
+* **R10 — Multi-language LSP** (Python/TS/Go/Java/C++). Each
+  language server has its own project-root detection + indexing-ready
+  signal; v0.5.x deferred per-language for honest scope reasons. Pick
+  pyright next — it has the broadest user base.
+* **R12 — `codegraph_diff_branch` MCP tool.** Take a branch name,
+  checkout in tempdir, dump-and-diff against `main`'s DB. CLI plumbing
+  already exists; just needs the MCP wrapper.
+* **Cross-runtime golden-file diff CI.** Workflow exists (since v0.3.3)
+  but no green run on record against a TS-produced DB — needs a known
+  good TS reference DB committed somewhere.
+* **`install` / `uninstall` with `--config-root` flag**. v0.5.0
+  audit identified that these can't be e2e-tested safely because they
+  mutate real IDE config dirs. Adding the flag makes the e2e suite
+  cover them.
+* **Inheritance edges for Go + remaining languages** (only the 7 most
+  syntactically-distinguished langs have them as of v0.3.1).
+
+### Historical roadmap (preserved for archaeology)
+
+The remainder of this section is the original v0.2.5-era roadmap.
+Read it for context on why items above shipped in the order they did.
 
 ### v0.2.6 candidates (~1 day each)
 

@@ -33,21 +33,87 @@ pub enum McpError {
 
 pub type Result<T> = std::result::Result<T, McpError>;
 
+/// Registration mode for the MCP tool set.
+///
+/// v0.6.0 introduces a token-saving optimisation: instead of advertising
+/// all 11 tools at session init (~605 setup tokens), advertise only
+/// `codegraph_search` + a `codegraph_load_tier` opener (~130 tokens),
+/// then re-advertise the rest on demand via the standard
+/// `notifications/tools/list_changed` mechanism. We can only do this
+/// when the client says it supports `tools.listChanged` — older clients
+/// (and some less-conformant ones like Cursor / Codex / opencode at the
+/// time of writing) get the static all-11 set as before, preserving
+/// compatibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// All 11 tools registered up-front. The legacy / safe path.
+    Static,
+    /// Boot tier only at init; client must call `codegraph_load_tier`
+    /// to enable graph / admin tools. Requires
+    /// `capabilities.tools.listChanged=true` from the client.
+    Dynamic,
+}
+
+/// Tool grouping for tiered registration. `Boot` is implicit and
+/// always loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tier {
+    Boot,
+    Graph,
+    Admin,
+}
+
+/// Per-session registration state. Independent of the database.
+#[derive(Debug, Clone)]
+pub struct TierState {
+    pub mode: Mode,
+    pub loaded: HashSet<Tier>,
+}
+
+impl TierState {
+    fn new(mode: Mode) -> Self {
+        let mut loaded = HashSet::new();
+        loaded.insert(Tier::Boot);
+        // In static mode every tier is loaded from the start; the mode
+        // flag is what makes us suppress the `codegraph_load_tier`
+        // opener in the tools/list output (it would be useless when
+        // everything's already on).
+        if matches!(mode, Mode::Static) {
+            loaded.insert(Tier::Graph);
+            loaded.insert(Tier::Admin);
+        }
+        Self { mode, loaded }
+    }
+}
+
 pub struct McpServer {
     db: Mutex<Database>,
+    state: Mutex<TierState>,
 }
 
 impl McpServer {
+    /// Open the database with the default (Static) tier mode. Used by
+    /// non-MCP callers (CLI debugging, in-process tests) where the
+    /// negotiation step doesn't run.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
+        Self::open_with_mode(path, Mode::Static)
+    }
+
+    /// Open with an explicit initial mode. The mode is mutated again by
+    /// `initialize()` based on the client's reported capabilities, so
+    /// passing `Static` here just means "act static until told
+    /// otherwise" — exactly what the CLI wants.
+    pub fn open_with_mode<P: AsRef<Path>>(path: P, mode: Mode) -> Result<Self> {
         Ok(Self {
             db: Mutex::new(Database::open(path)?),
+            state: Mutex::new(TierState::new(mode)),
         })
     }
 
     /// Process one raw JSON-RPC message.
     ///
-    /// Returns `Ok(Some(response))` for a request that demands a reply, and
-    /// `Ok(None)` for:
+    /// Returns a vector of outbound NDJSON lines. The vector is empty
+    /// when no reply is required:
     ///
     /// * notifications (no `id` field — JSON-RPC 2.0 forbids responding)
     /// * parse errors when we can't recover any id to echo back. The MCP
@@ -55,51 +121,123 @@ impl McpServer {
     ///   number` via zod and reject `id: null` outright, so emitting a
     ///   parse-error frame with `id: null` poisons the channel. Logging
     ///   to stderr instead keeps the validator happy.
-    pub fn handle_raw(&self, line: &str) -> Result<Option<String>> {
+    ///
+    /// v0.6.0: the return type became `Vec<String>` because a successful
+    /// `codegraph_load_tier` call emits TWO lines — first the
+    /// `notifications/tools/list_changed` notification (no id), then
+    /// the regular tool-call response. Order matters: the client refetches
+    /// `tools/list` on the notification, so it must arrive before the
+    /// result that may itself reference one of the freshly-loaded tools.
+    pub fn handle_raw(&self, line: &str) -> Result<Vec<String>> {
         let req: Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("codegraph: dropped unparseable JSON-RPC frame ({e})");
-                return Ok(None);
+                return Ok(Vec::new());
             }
         };
         // No `id` field → JSON-RPC notification. Silently honour it (or
         // ignore unknown notifications) without writing a response back.
         let raw_id = req.get("id");
         if raw_id.is_none() || raw_id.is_some_and(|v| v.is_null()) {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let id = raw_id.cloned().unwrap();
         let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
         let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-        let resp = match self.dispatch(method, params) {
-            Ok(result) => success_response(id, result),
-            Err(DispatchError::MethodNotFound) => error_response(id, -32601, "method not found"),
-            Err(DispatchError::InvalidParams(msg)) => error_response(id, -32602, &msg),
-            Err(DispatchError::Internal(msg)) => error_response(id, -32603, &msg),
-        };
-        Ok(Some(resp))
+        let mut out: Vec<String> = Vec::new();
+        match self.dispatch(method, params, &mut out) {
+            Ok(result) => out.push(success_response(id, result)),
+            Err(DispatchError::MethodNotFound) => {
+                out.push(error_response(id, -32601, "method not found"))
+            }
+            Err(DispatchError::InvalidParams(msg)) => out.push(error_response(id, -32602, &msg)),
+            Err(DispatchError::Internal(msg)) => out.push(error_response(id, -32603, &msg)),
+        }
+        Ok(out)
     }
 
-    fn dispatch(&self, method: &str, params: Value) -> std::result::Result<Value, DispatchError> {
+    /// Back-compat shim — returns the LAST outbound frame, which for
+    /// every method except `tools/call codegraph_load_tier` is the only
+    /// frame. Tests that don't care about the notification keep using
+    /// this; tests that DO care use `handle_raw` directly.
+    pub fn handle_raw_one(&self, line: &str) -> Result<Option<String>> {
+        let mut v = self.handle_raw(line)?;
+        Ok(v.pop())
+    }
+
+    fn dispatch(
+        &self,
+        method: &str,
+        params: Value,
+        out: &mut Vec<String>,
+    ) -> std::result::Result<Value, DispatchError> {
         match method {
-            "initialize" => Ok(self.initialize()),
-            "tools/list" => Ok(tools_list()),
-            "tools/call" => self.tools_call(params),
+            "initialize" => Ok(self.initialize(params)),
+            "tools/list" => Ok(self.tools_list()),
+            "tools/call" => self.tools_call(params, out),
             _ => Err(DispatchError::MethodNotFound),
         }
     }
 
-    fn initialize(&self) -> Value {
+    /// Inspect the client's reported capabilities and choose registration
+    /// mode for the rest of the session.
+    ///
+    /// Branch rationale (read this if you ever wonder why we have two
+    /// modes):
+    ///
+    /// * **Dynamic** (`capabilities.tools.listChanged == true`) — Claude
+    ///   Desktop, Claude Code, and any client that implements the
+    ///   standard MCP listChanged notification. We start with the
+    ///   boot tier (`codegraph_search` + `codegraph_load_tier`) and let
+    ///   the model expand on demand. Saves ~475 setup tokens for
+    ///   search-only sessions.
+    /// * **Static** (no `listChanged` capability, or it's false) — covers
+    ///   Cursor / Codex / opencode and anything else we haven't
+    ///   verified. Registers all 11 tools at init like v0.5.x did;
+    ///   `codegraph_load_tier` is suppressed because it would be
+    ///   useless and just adds clutter to the tool list.
+    ///
+    /// Tests and the CLI binary can also start the server in a fixed
+    /// mode via `open_with_mode`, in which case the negotiation result
+    /// here OVERRIDES the constructor's mode — the wire-level
+    /// capability is the source of truth.
+    fn initialize(&self, params: Value) -> Value {
+        let supports_list_changed = params
+            .get("capabilities")
+            .and_then(|c| c.get("tools"))
+            .and_then(|t| t.get("listChanged"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let mode = if supports_list_changed {
+            Mode::Dynamic
+        } else {
+            Mode::Static
+        };
+        if let Ok(mut state) = self.state.lock() {
+            *state = TierState::new(mode);
+        }
+        // Advertise listChanged ONLY when we'll actually use it; some
+        // clients (zod-validated ones) treat unexpected capability keys
+        // as schema violations.
+        let server_caps = if matches!(mode, Mode::Dynamic) {
+            json!({ "tools": { "listChanged": true } })
+        } else {
+            json!({ "tools": {} })
+        };
         json!({
             "protocolVersion": "2024-11-05",
-            "capabilities": { "tools": {} },
+            "capabilities": server_caps,
             "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION },
             "instructions": INSTRUCTIONS,
         })
     }
 
-    fn tools_call(&self, params: Value) -> std::result::Result<Value, DispatchError> {
+    fn tools_call(
+        &self,
+        params: Value,
+        out: &mut Vec<String>,
+    ) -> std::result::Result<Value, DispatchError> {
         let name = params
             .get("name")
             .and_then(|v| v.as_str())
@@ -109,6 +247,17 @@ impl McpServer {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        // `codegraph_load_tier` is special: it mutates server state AND
+        // must emit a `notifications/tools/list_changed` line BEFORE
+        // its result, so the client refetches tools/list (and sees the
+        // newly-loaded tools) before Claude tries to use any of them.
+        if name == "codegraph_load_tier" {
+            let text = self.tool_load_tier(args, out)?;
+            return Ok(json!({
+                "content": [{ "type": "text", "text": text }],
+                "isError": false,
+            }));
+        }
         let text = match name.as_str() {
             "codegraph_search" => self.tool_search(args)?,
             "codegraph_get_node" => self.tool_get_node(args)?,
@@ -131,6 +280,66 @@ impl McpServer {
             "content": [{ "type": "text", "text": text }],
             "isError": false,
         }))
+    }
+
+    /// Load one or more tool tiers into the session. Args: `{ tier:
+    /// "graph" | "admin" | "all" }`. Idempotent — re-loading a tier
+    /// that's already on just reports the current state.
+    ///
+    /// Emits a `notifications/tools/list_changed` frame into `out`
+    /// when (and only when) the loaded set actually changed, so the
+    /// client knows to re-fetch tools/list.
+    fn tool_load_tier(
+        &self,
+        args: Value,
+        out: &mut Vec<String>,
+    ) -> std::result::Result<String, DispatchError> {
+        let tier = args
+            .get("tier")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| DispatchError::InvalidParams("missing `tier` argument".into()))?;
+        let to_load: &[Tier] = match tier {
+            "graph" => &[Tier::Graph],
+            "admin" => &[Tier::Admin],
+            "all" => &[Tier::Graph, Tier::Admin],
+            other => {
+                return Err(DispatchError::InvalidParams(format!(
+                    "unknown tier: `{other}` — expected `graph`, `admin`, or `all`"
+                )))
+            }
+        };
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| DispatchError::Internal("state lock".into()))?;
+        let mut newly_loaded: Vec<Tier> = Vec::new();
+        for t in to_load {
+            if state.loaded.insert(*t) {
+                newly_loaded.push(*t);
+            }
+        }
+        let summary = if newly_loaded.is_empty() {
+            format!("tier `{tier}` already loaded; no change")
+        } else {
+            // Snapshot the now-visible tool list so the caller knows
+            // what's available without a second tools/list round-trip.
+            let tools = tools_for_state(&state);
+            let names: Vec<&str> = tools
+                .iter()
+                .filter_map(|t| t.get("name").and_then(|n| n.as_str()))
+                .collect();
+            format!(
+                "loaded tier `{tier}`; tools now available: {}",
+                names.join(", ")
+            )
+        };
+        // Drop the lock before pushing the notification so a future
+        // reader (tools/list on the next request) isn't held up.
+        drop(state);
+        if !newly_loaded.is_empty() {
+            out.push(list_changed_notification());
+        }
+        Ok(summary)
     }
 
     fn tool_search(&self, args: Value) -> std::result::Result<String, DispatchError> {
@@ -650,12 +859,18 @@ impl McpServer {
             if line.trim().is_empty() {
                 continue;
             }
-            if let Some(resp) = self.handle_raw(&line)? {
-                writeln!(out, "{resp}")?;
-                out.flush()?;
+            // v0.6.0: one request may produce multiple outbound frames
+            // (e.g. `codegraph_load_tier` emits a list_changed
+            // notification BEFORE its result). NDJSON tolerates that
+            // — each line is a self-contained JSON-RPC message.
+            let frames = self.handle_raw(&line)?;
+            for frame in frames {
+                writeln!(out, "{frame}")?;
             }
-            // None means "no response required" (notification or unparseable
-            // frame) — keep the loop alive without writing to stdout.
+            out.flush()?;
+            // Empty vec means "no response required" (notification or
+            // unparseable frame) — keep the loop alive without writing
+            // to stdout.
         }
         Ok(())
     }
@@ -803,33 +1018,144 @@ impl std::fmt::Display for DbErrorMsg {
     }
 }
 
-fn tools_list() -> Value {
+impl McpServer {
+    fn tools_list(&self) -> Value {
+        let state = self.state.lock().expect("state lock");
+        json!({ "tools": tools_for_state(&state) })
+    }
+}
+
+/// Definition for every tool we know about, tagged with the tier that
+/// gates it. The master list is the source of truth; `tools_for_state`
+/// filters it.
+fn all_tool_defs() -> Vec<(Tier, Value)> {
+    vec![
+        (
+            Tier::Boot,
+            json!({
+                "name": "codegraph_search",
+                "description": "FTS5 search; supports kind: / lang: filters.",
+                "inputSchema": { "type": "object", "properties": { "query": {"type": "string"}, "limit": {"type": "integer"} }, "required": ["query"] }
+            }),
+        ),
+        (
+            Tier::Graph,
+            json!({
+                "name": "codegraph_get_node",
+                "description": "Fetch a single node by id.",
+                "inputSchema": { "type": "object", "properties": { "id": {"type": "string"} }, "required": ["id"] }
+            }),
+        ),
+        (
+            Tier::Graph,
+            json!({
+                "name": "codegraph_callers",
+                "description": "Direct callers of a node id.",
+                "inputSchema": { "type": "object", "properties": { "id": {"type": "string"} }, "required": ["id"] }
+            }),
+        ),
+        (
+            Tier::Graph,
+            json!({
+                "name": "codegraph_callees",
+                "description": "Direct callees of a node id.",
+                "inputSchema": { "type": "object", "properties": { "id": {"type": "string"} }, "required": ["id"] }
+            }),
+        ),
+        (
+            Tier::Graph,
+            json!({
+                "name": "codegraph_impact",
+                "description": "Transitive callers of a node id within depth (BFS).",
+                "inputSchema": { "type": "object", "properties": { "id": {"type": "string"}, "depth": {"type": "integer"} }, "required": ["id"] }
+            }),
+        ),
+        (
+            Tier::Graph,
+            json!({
+                "name": "codegraph_explore",
+                "description": "Show a node plus its direct neighbourhood (callers, callees, imports, extends, implements) as one markdown block.",
+                "inputSchema": { "type": "object", "properties": { "id": {"type": "string"}, "query": {"type": "string"}, "depth": {"type": "integer"} }}
+            }),
+        ),
+        (
+            Tier::Admin,
+            json!({
+                "name": "codegraph_status",
+                "description": "Print DB stats: file / node / edge counts.",
+                "inputSchema": { "type": "object", "properties": {} }
+            }),
+        ),
+        (
+            Tier::Admin,
+            json!({
+                "name": "codegraph_files",
+                "description": "List distinct file paths in the index. Optional `lang` (e.g. \"rs\", \"py\") and `pattern` (substring) filters.",
+                "inputSchema": { "type": "object", "properties": { "limit": {"type": "integer"}, "lang": {"type": "string"}, "pattern": {"type": "string"} }}
+            }),
+        ),
+        (
+            Tier::Admin,
+            json!({
+                "name": "codegraph_resolve",
+                "description": "Run import + framework resolution. Returns edge count summary.",
+                "inputSchema": { "type": "object", "properties": {} }
+            }),
+        ),
+        (
+            Tier::Admin,
+            json!({
+                "name": "codegraph_languages",
+                "description": "Breakdown of indexed files by extension.",
+                "inputSchema": { "type": "object", "properties": {} }
+            }),
+        ),
+        (
+            Tier::Admin,
+            json!({
+                "name": "codegraph_context",
+                "description": "Build a markdown context block for a task.",
+                "inputSchema": { "type": "object", "properties": { "task": {"type": "string"}, "limit": {"type": "integer"} }, "required": ["task"] }
+            }),
+        ),
+    ]
+}
+
+fn load_tier_tool_def() -> Value {
     json!({
-        "tools": [
-            { "name": "codegraph_search", "description": "FTS5 search; supports kind: / lang: filters.",
-              "inputSchema": { "type": "object", "properties": { "query": {"type": "string"}, "limit": {"type": "integer"} }, "required": ["query"] }},
-            { "name": "codegraph_get_node", "description": "Fetch a single node by id.",
-              "inputSchema": { "type": "object", "properties": { "id": {"type": "string"} }, "required": ["id"] }},
-            { "name": "codegraph_callers", "description": "Direct callers of a node id.",
-              "inputSchema": { "type": "object", "properties": { "id": {"type": "string"} }, "required": ["id"] }},
-            { "name": "codegraph_callees", "description": "Direct callees of a node id.",
-              "inputSchema": { "type": "object", "properties": { "id": {"type": "string"} }, "required": ["id"] }},
-            { "name": "codegraph_impact", "description": "Transitive callers of a node id within depth (BFS).",
-              "inputSchema": { "type": "object", "properties": { "id": {"type": "string"}, "depth": {"type": "integer"} }, "required": ["id"] }},
-            { "name": "codegraph_status", "description": "Print DB stats: file / node / edge counts.",
-              "inputSchema": { "type": "object", "properties": {} }},
-            { "name": "codegraph_files", "description": "List distinct file paths in the index. Optional `lang` (e.g. \"rs\", \"py\") and `pattern` (substring) filters.",
-              "inputSchema": { "type": "object", "properties": { "limit": {"type": "integer"}, "lang": {"type": "string"}, "pattern": {"type": "string"} }}},
-            { "name": "codegraph_resolve", "description": "Run import + framework resolution. Returns edge count summary.",
-              "inputSchema": { "type": "object", "properties": {} }},
-            { "name": "codegraph_languages", "description": "Breakdown of indexed files by extension.",
-              "inputSchema": { "type": "object", "properties": {} }},
-            { "name": "codegraph_context", "description": "Build a markdown context block for a task.",
-              "inputSchema": { "type": "object", "properties": { "task": {"type": "string"}, "limit": {"type": "integer"} }, "required": ["task"] }},
-            { "name": "codegraph_explore", "description": "Show a node plus its direct neighbourhood (callers, callees, imports, extends, implements) as one markdown block.",
-              "inputSchema": { "type": "object", "properties": { "id": {"type": "string"}, "query": {"type": "string"}, "depth": {"type": "integer"} }} }
-        ]
+        "name": "codegraph_load_tier",
+        "description": "Enable additional codegraph tools for this session. `tier` is `graph` (callers/callees/impact/explore/get_node), `admin` (status/files/resolve/languages/context), or `all`. Idempotent.",
+        "inputSchema": {
+            "type": "object",
+            "properties": { "tier": { "type": "string", "enum": ["graph", "admin", "all"] } },
+            "required": ["tier"]
+        }
     })
+}
+
+/// Filter the master tool list by which tiers are loaded. In dynamic
+/// mode we prepend the `codegraph_load_tier` opener so the client can
+/// expand on demand; in static mode every tier is already on, so the
+/// opener would be dead weight and we suppress it.
+fn tools_for_state(state: &TierState) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for (tier, def) in all_tool_defs() {
+        if state.loaded.contains(&tier) {
+            out.push(def);
+        }
+    }
+    if matches!(state.mode, Mode::Dynamic) {
+        out.push(load_tier_tool_def());
+    }
+    out
+}
+
+fn list_changed_notification() -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/tools/list_changed"
+    })
+    .to_string()
 }
 
 enum DispatchError {

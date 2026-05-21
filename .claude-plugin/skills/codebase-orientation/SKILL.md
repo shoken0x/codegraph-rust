@@ -32,6 +32,18 @@ The user just opened a project you don't know. Before spelunking with
 
 After those 5 calls you have a 1-minute briefing. Now answer the user.
 
+## Loading more tools (v0.6.0+)
+
+If `codegraph_status` / `codegraph_files` / `codegraph_languages` etc.
+aren't visible in your tool list, the server is in **dynamic mode** —
+only `codegraph_search` + `codegraph_load_tier` are advertised at boot.
+Call `codegraph_load_tier(tier="admin")` to enable the orientation
+tools (status / files / languages / resolve / context) and
+`tier="graph"` for callers / callees / explore / get_node / impact.
+`tier="all"` enables everything in one shot. Static-mode clients
+(Cursor / Codex / opencode) skip this step entirely — every tool is
+already on.
+
 ## What NOT to do
 
 - Don't `grep` for symbol existence — `codegraph_search` is FTS5-indexed,

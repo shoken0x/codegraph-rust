@@ -30,6 +30,20 @@ codegraph_search query="kind:class User" limit=10
 codegraph_search query="kind:method lang:py __init__" limit=20
 ```
 
+## Loading more tools (v0.6.0+)
+
+If `codegraph_get_node` / `codegraph_explore` / `codegraph_callers` etc.
+aren't visible in your tool list, the server is in **dynamic mode** —
+only `codegraph_search` and `codegraph_load_tier` are advertised at
+session start. Call `codegraph_load_tier(tier="graph")` first to enable
+graph-traversal tools (one call adds 5 tools). For admin tools
+(`_status`, `_resolve`, etc.) use `tier="admin"`. Use `tier="all"` to
+get everything in one call. The server itself decides static vs.
+dynamic from the client's `tools.listChanged` capability — older or
+less-conformant clients (Cursor / Codex / opencode at the time of
+writing) automatically get the legacy all-tools-up-front mode, so you
+won't see `codegraph_load_tier` there.
+
 ## After search
 
 Each result includes an `id:<value>` suffix (v0.2.4+) so you can chain
