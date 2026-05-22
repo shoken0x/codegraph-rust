@@ -113,19 +113,30 @@ fn parse_lang(s: &str) -> Option<Language> {
 ///
 /// Behaviour:
 /// - Free-text → FTS5 match on nodes_fts (name/qualified_name/docstring/signature).
-/// - kind / language filters applied in-memory after the FTS hit (post-filter).
-/// - Empty text + filters: full-table scan with filters.
+/// - kind / language filters pushed into SQL so the LIMIT is applied
+///   *after* filtering. Previously the filters were applied in-memory
+///   to the first `limit * 2` FTS5 hits, which silently dropped
+///   `lang:tsx` / `kind:class` queries to zero results on any codebase
+///   where non-matching rows out-rank the matching ones in the FTS5
+///   index (e.g. a Rails repo with a large JS bundle).
+/// - Empty text: no results (FTS5 MATCH requires a query term).
 pub fn search(db: &Database, q: &ParsedQuery, limit: usize) -> Result<Vec<Node>> {
-    let raw: Vec<Node> = if q.text.is_empty() {
+    if q.text.is_empty() {
         // No text — for MVP we treat as "no results"; refining later.
-        Vec::new()
-    } else {
-        db.search_nodes(&q.text, limit.saturating_mul(2))?
-    };
-    Ok(raw
-        .into_iter()
-        .filter(|n| q.kind.map(|k| n.kind == k).unwrap_or(true))
-        .filter(|n| q.language.map(|l| n.language == l).unwrap_or(true))
-        .take(limit)
-        .collect())
+        return Ok(Vec::new());
+    }
+    let kind_str = q.kind.and_then(enum_as_str);
+    let lang_str = q.language.and_then(enum_as_str);
+    db.search_nodes_filtered(&q.text, kind_str.as_deref(), lang_str.as_deref(), limit)
+        .map_err(Into::into)
+}
+
+/// Render a serde-tagged enum (e.g. [`NodeKind`], [`Language`]) as the
+/// `rename_all = "snake_case"` string SQLite stores in the `nodes.kind`
+/// / `nodes.language` columns. Returns `None` only on serde failure,
+/// which shouldn't happen for these enums in practice.
+fn enum_as_str<T: serde::Serialize>(v: T) -> Option<String> {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|val| val.as_str().map(String::from))
 }

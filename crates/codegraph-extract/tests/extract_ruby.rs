@@ -2,8 +2,12 @@ use codegraph_core::{Language, NodeKind};
 use codegraph_extract::{extract_source, ExtractInput};
 
 fn extract_rb(src: &str) -> codegraph_extract::ExtractResult {
+    extract_rb_at("a.rb", src)
+}
+
+fn extract_rb_at(path: &str, src: &str) -> codegraph_extract::ExtractResult {
     extract_source(ExtractInput {
-        path: "a.rb",
+        path,
         source: src,
         language: Language::Ruby,
     })
@@ -90,4 +94,81 @@ fn ruby_extracts_module() {
         .nodes
         .iter()
         .any(|n| n.kind == NodeKind::Method && n.name == "helper"));
+}
+
+/// Pure DSL / configuration files (Rails' `config/routes.rb`,
+/// initializers, Gemfile, Rakefile) have no class/module/method
+/// definitions. The extractor used to return zero nodes for them,
+/// which made the file invisible to search and prevented framework
+/// detectors (Rails) from triggering. Emit a synthetic file-level
+/// Module node so the file is queryable.
+#[test]
+fn ruby_emits_file_module_when_no_top_level_definitions() {
+    let src = "Rails.application.routes.draw do\n  \
+                 resources :users\n  \
+                 get '/health' => 'health#show'\n\
+               end\n";
+    let r = extract_rb_at("config/routes.rb", src);
+    let m = r
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Module)
+        .expect("synthetic file-level module");
+    assert_eq!(m.name, "routes");
+    assert_eq!(m.file_path, "config/routes.rb");
+    assert_eq!(m.qualified_name, "config/routes.rb::routes");
+}
+
+#[test]
+fn ruby_does_not_emit_synthetic_module_when_real_nodes_exist() {
+    // A normal Ruby file with a class should NOT get an extra
+    // synthetic file-level module on top — the heuristic only
+    // fires when the walk produced zero nodes.
+    let r = extract_rb("class Foo\n  def bar; end\nend\n");
+    assert_eq!(
+        r.nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Module)
+            .count(),
+        0,
+        "no synthetic module expected when a class is present"
+    );
+}
+
+#[test]
+fn ruby_emits_extra_callsite_for_constant_receiver() {
+    // ActiveRecord-style `ClassName.method(...)` should emit a call
+    // site for the receiver class as well as for the method. This is
+    // what lets `codegraph_callers("ReservationRequest")` surface
+    // every method that touches it, even though ActiveRecord's
+    // `find_by` / `where` / `create!` are metaprogrammed and not
+    // independently extractable.
+    let src = "def lookup\n  ReservationRequest.find_by(id: 1)\nend\n";
+    let r = extract_rb(src);
+    let method_call = r.call_sites.iter().any(|c| c.name == "find_by");
+    let receiver_call = r.call_sites.iter().any(|c| c.name == "ReservationRequest");
+    assert!(
+        method_call,
+        "expected `find_by` call site, got {:?}",
+        r.call_sites
+    );
+    assert!(
+        receiver_call,
+        "expected `ReservationRequest` receiver call site, got {:?}",
+        r.call_sites
+    );
+}
+
+#[test]
+fn ruby_lowercase_receiver_does_not_emit_extra_callsite() {
+    // Local variable receiver (e.g. `user.save`) — must NOT emit a
+    // synthetic class-reference call site. Only Capital-letter
+    // constants (Ruby's class / module naming convention) qualify.
+    let src = "def lookup\n  user.save\nend\n";
+    let r = extract_rb(src);
+    assert!(r.call_sites.iter().any(|c| c.name == "save"));
+    assert!(
+        !r.call_sites.iter().any(|c| c.name == "user"),
+        "lowercase receiver should not emit synthetic call site"
+    );
 }

@@ -442,6 +442,7 @@ version = "0.6.0"
 dependencies = [
  "codegraph-core",
  "codegraph-db",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

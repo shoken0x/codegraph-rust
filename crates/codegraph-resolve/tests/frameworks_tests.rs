@@ -132,6 +132,50 @@ fn express_skips_when_source_unavailable() {
 }
 
 #[test]
+fn express_detect_rejects_handler_names_without_route_syntax() {
+    // A JS/TS file with a function named `getInstance` should NOT
+    // detect as Express just because the name starts with `get`. The
+    // verb-prefix heuristic alone false-positives on virtually every
+    // real codebase: a Rails app's React bundle has `getElement`,
+    // `getState`, `postMessage` etc., and the old detector classified
+    // those projects as Express — masking the real framework and
+    // wasting a full source scan per "handler" file at resolve time.
+    let (tmp, db) = open_db();
+    let dir = tmp.path().join("src").join("utils");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("helpers.ts");
+    fs::write(
+        &file,
+        "export function getInstance() { return new Foo(); }\n\
+         export function postMessage(msg: string) {}\n",
+    )
+    .unwrap();
+    let p = file.to_str().unwrap().replace('\\', "/");
+    db.upsert_node(&mk_node(
+        "util1",
+        NodeKind::Function,
+        "getInstance",
+        &p,
+        Language::Typescript,
+    ))
+    .unwrap();
+    db.upsert_node(&mk_node(
+        "util2",
+        NodeKind::Function,
+        "postMessage",
+        &p,
+        Language::Typescript,
+    ))
+    .unwrap();
+
+    let r = ExpressResolver;
+    assert!(
+        !r.detect(&db),
+        "express must not detect on verb-named utility functions without app.METHOD() syntax"
+    );
+}
+
+#[test]
 fn django_detect_returns_true_when_urls_py_present() {
     let (_tmp, db) = open_db();
     db.upsert_node(&mk_node(

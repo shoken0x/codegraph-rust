@@ -59,3 +59,51 @@ end
         q.callees(&drive).unwrap()
     );
 }
+
+/// Rails ActiveRecord idiom: a controller's `index` action calls
+/// `ReservationRequest.all` (or `find_by`, `where`, `create!`, …).
+/// `find_by` is metaprogrammed by ActiveRecord — there's no
+/// `find_by` Function/Method to resolve to — so without the
+/// receiver-as-callsite extension `codegraph_callers("ReservationRequest")`
+/// returns "no callers". The extractor now emits an additional
+/// call site for the constant receiver, and the resolver falls
+/// back to Class/Module when no Function/Method matches, so the
+/// edge controller#index → ReservationRequest is written.
+#[test]
+fn ruby_constant_receiver_resolves_to_class_caller() {
+    let (_tmp, db) = open_db();
+    let model_src = r#"
+class ReservationRequest
+end
+"#;
+    let controller_src = r#"
+class ReservationsController
+  def index
+    ReservationRequest.find_by(id: 1)
+  end
+end
+"#;
+    index_ruby(&db, "app/models/reservation_request.rb", model_src);
+    index_ruby(
+        &db,
+        "app/controllers/reservations_controller.rb",
+        controller_src,
+    );
+    resolve_calls(&db).unwrap();
+
+    let model = codegraph_extract::node_id(
+        "app/models/reservation_request.rb",
+        "app/models/reservation_request.rb::ReservationRequest",
+    );
+    let index = codegraph_extract::node_id(
+        "app/controllers/reservations_controller.rb",
+        "app/controllers/reservations_controller.rb::ReservationsController::index",
+    );
+
+    let q = GraphQuery::new(&db);
+    let callers = q.callers(&model).unwrap();
+    assert!(
+        callers.contains(&index),
+        "ReservationRequest should have ReservationsController#index as a caller; got {callers:?}"
+    );
+}

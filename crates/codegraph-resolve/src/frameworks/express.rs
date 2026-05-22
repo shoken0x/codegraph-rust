@@ -72,10 +72,36 @@ impl FrameworkResolver for ExpressResolver {
     }
 
     fn detect(&self, db: &Database) -> bool {
+        // Detection requires BOTH:
+        //   (a) a JS/TS handler-named function/method (`getUsers`,
+        //       `postLogin`, …), AND
+        //   (b) at least one of the candidate files actually contains
+        //       Express's literal route-registration syntax
+        //       (`app.METHOD(...)` or `router.METHOD(...)`).
+        //
+        // Without (b), the verb-prefix heuristic alone false-positives
+        // on any JS-containing codebase — `getInstance`, `getState`,
+        // `postMessage`, etc. are ubiquitous. Adding the regex check
+        // prevents detection from firing on (e.g.) a Rails project
+        // whose `public/assets/js/application.js` bundle ships React
+        // utilities, which previously masked detection of the real
+        // framework (the `Framework express: 0 route edges` symptom).
         let Ok(nodes) = list_all_nodes(db) else {
             return false;
         };
-        nodes.iter().any(is_handler_node)
+        let mut seen_files: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for n in nodes.iter().filter(|n| is_handler_node(n)) {
+            if !seen_files.insert(n.file_path.clone()) {
+                continue;
+            }
+            let Some(src) = read_source(&n.file_path) else {
+                continue;
+            };
+            if route_re().is_match(&src) {
+                return true;
+            }
+        }
+        false
     }
 
     fn resolve(&self, db: &Database) -> Result<usize> {

@@ -182,16 +182,41 @@ pub fn resolve_calls(db: &Database) -> Result<usize> {
 
         let matcher = NameMatcher::new(db);
         let candidates = matcher.find(&site.file_path, &site.name, 8)?;
-        // Calls only resolve to Function or Method. Drop self-matches
-        // (a function calling something named the same as itself in the
+        // Primary target: Function or Method. Drop self-matches (a
+        // function calling something named the same as itself in the
         // same file) — those are usually recursion, which we DO want,
         // but the heuristic can't distinguish recursion from a stray
         // local variable shadow. Allow it: NameMatcher already filters
         // by `name == target_name` exact match.
-        let best = candidates.into_iter().find(|c| {
-            matches!(c.node.kind, NodeKind::Function | NodeKind::Method)
-                && c.node.id != site.from_node_id
-        });
+        //
+        // Fallback: Class / Module / Interface / Trait / Struct.
+        // Languages with class-method idioms (Ruby `ClassName.foo`, TS
+        // `ClassName.foo()`) emit a synthetic call site for the
+        // receiver identifier; that site has no function/method target
+        // but is a real reference to the class. Writing a Calls edge
+        // to the class lets `codegraph_callers(ClassName)` surface
+        // every method that uses the class — the dominant use case for
+        // Rails ActiveRecord models, where `find_by` / `where` /
+        // `create!` are metaprogrammed and not extractable as targets.
+        let candidates: Vec<_> = candidates
+            .into_iter()
+            .filter(|c| c.node.id != site.from_node_id)
+            .collect();
+        let best = candidates
+            .iter()
+            .find(|c| matches!(c.node.kind, NodeKind::Function | NodeKind::Method))
+            .or_else(|| {
+                candidates.iter().find(|c| {
+                    matches!(
+                        c.node.kind,
+                        NodeKind::Class
+                            | NodeKind::Module
+                            | NodeKind::Interface
+                            | NodeKind::Trait
+                            | NodeKind::Struct
+                    )
+                })
+            });
         let Some(best) = best else {
             continue;
         };

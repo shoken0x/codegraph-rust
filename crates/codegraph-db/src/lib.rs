@@ -536,7 +536,28 @@ impl Database {
 
     /// FTS5 search across nodes_fts (name + qualified_name + docstring + signature).
     pub fn search_nodes(&self, query: &str, limit: usize) -> Result<Vec<Node>> {
-        let mut stmt = self.conn.prepare(
+        self.search_nodes_filtered(query, None, None, limit)
+    }
+
+    /// FTS5 search with optional kind / language filters applied at the
+    /// SQL layer. `kind` and `language` are the snake_case serde
+    /// representations (`"class"`, `"method"`, `"ruby"`, `"tsx"`, …) —
+    /// see `NodeKind` and `Language` in `codegraph-core`. Filtering
+    /// happens inside SQLite so the result is correct even when an
+    /// unfiltered FTS5 page would have been saturated by non-matching
+    /// rows. This is the bug fix for [search-filter-postfilter-bug]:
+    /// the previous implementation fetched `limit * 2` FTS5 hits, then
+    /// post-filtered in memory, which silently starved `lang:tsx` /
+    /// `lang:ts` queries on any project whose JS bundle out-ranked the
+    /// TSX matches in FTS5.
+    pub fn search_nodes_filtered(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        language: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Node>> {
+        let mut sql = String::from(
             "SELECT n.id, n.kind, n.name, n.qualified_name, n.file_path, n.language,
                     n.start_line, n.end_line, n.start_column, n.end_column,
                     n.docstring, n.signature, n.visibility,
@@ -544,10 +565,32 @@ impl Database {
                     n.decorators, n.type_parameters, n.updated_at
              FROM nodes n
              JOIN nodes_fts f ON f.rowid = n.rowid
-             WHERE nodes_fts MATCH ?
-             LIMIT ?",
+             WHERE nodes_fts MATCH ?",
+        );
+        if kind.is_some() {
+            sql.push_str(" AND n.kind = ?");
+        }
+        if language.is_some() {
+            sql.push_str(" AND n.language = ?");
+        }
+        sql.push_str(" LIMIT ?");
+
+        let limit_i64 = limit as i64;
+        let mut binds: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        binds.push(Box::new(query.to_string()));
+        if let Some(k) = kind {
+            binds.push(Box::new(k.to_string()));
+        }
+        if let Some(l) = language {
+            binds.push(Box::new(l.to_string()));
+        }
+        binds.push(Box::new(limit_i64));
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(binds.iter().map(|b| b.as_ref())),
+            row_to_node,
         )?;
-        let rows = stmt.query_map(params![query, limit as i64], row_to_node)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
